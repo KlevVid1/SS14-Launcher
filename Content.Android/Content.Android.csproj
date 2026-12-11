@@ -1,0 +1,157 @@
+<Project TreatAsLocalProperty="OutputType">
+  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+  <PropertyGroup>
+    <TargetFramework>net10.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>26.0</SupportedOSPlatformVersion>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ApplicationId>io.spacestation14.android</ApplicationId>
+    <ApplicationVersion>37</ApplicationVersion>
+    <ApplicationDisplayVersion>1.5.1</ApplicationDisplayVersion>
+    <Version>$(ApplicationDisplayVersion)</Version>
+    <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
+
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <NoWarn>NU1701;CA1416</NoWarn>
+    <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
+    <AndroidLinkMode>None</AndroidLinkMode>
+    <PublishTrimmed>false</PublishTrimmed>
+    <TrimMode>None</TrimMode>
+    <AndroidUseAssemblyStore>false</AndroidUseAssemblyStore>
+    <RunAOTCompilation>true</RunAOTCompilation>
+    <AndroidEnableProfiledAot>false</AndroidEnableProfiledAot>
+    <UseInterpreter>false</UseInterpreter>
+    <RuntimeIdentifiers>android-arm64</RuntimeIdentifiers>
+    <AndroidEnableMarshalMethods>false</AndroidEnableMarshalMethods>
+    <ExcludeSatelliteAssemblies>true</ExcludeSatelliteAssemblies>
+    <AndroidSdkDirectory Condition="'$(AndroidSdkDirectory)' == '' and Exists('D:\Android\Sdk')">D:\Android\Sdk</AndroidSdkDirectory>
+    <AndroidNdkDirectory Condition="'$(AndroidNdkDirectory)' == '' and Exists('D:\Android\Sdk\ndk\26.1.10909125')">D:\Android\Sdk\ndk\26.1.10909125</AndroidNdkDirectory>
+    <DefineConstants Condition="'$(EngineSmokeTest)' == 'true'">$(DefineConstants);ENGINE_SMOKE_TEST</DefineConstants>
+    <PythonCommand Condition="'$(PythonCommand)' == '' and $([MSBuild]::IsOSPlatform('Windows'))">py -3</PythonCommand>
+    <PythonCommand Condition="'$(PythonCommand)' == ''">python3</PythonCommand>
+    <JavaSdkDirectory Condition="'$(JavaSdkDirectory)' == '' and Exists('C:\Program Files\Java\jdk-21.0.10')">C:\Program Files\Java\jdk-21.0.10</JavaSdkDirectory>
+  </PropertyGroup>
+
+  <ItemDefinitionGroup>
+    <ProjectReference>
+      <GlobalPropertiesToRemove>RuntimeIdentifier;RuntimeIdentifiers;SelfContained</GlobalPropertiesToRemove>
+    </ProjectReference>
+  </ItemDefinitionGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Content.Client/Content.Client.csproj">
+      <ExcludeAssets>native</ExcludeAssets>
+    </ProjectReference>
+    <ProjectReference Include="../Content.Shared/Content.Shared.csproj">
+      <ExcludeAssets>native</ExcludeAssets>
+    </ProjectReference>
+    <ProjectReference Include="../Content.Server/Content.Server.csproj" />
+    <ProjectReference Include="../RobustToolbox/Robust.Client/Robust.Client.csproj">
+      <ExcludeAssets>native</ExcludeAssets>
+    </ProjectReference>
+    <ProjectReference Include="../RobustToolbox/Robust.Shared/Robust.Shared.csproj">
+      <ExcludeAssets>native</ExcludeAssets>
+    </ProjectReference>
+  </ItemGroup>
+
+  <Target Name="InjectBundledEngineVersion" BeforeTargets="GetAssemblyAttributes">
+    <XmlPeek XmlInputPath="../RobustToolbox/MSBuild/Robust.Engine.Version.props" Query="//Version/text()">
+      <Output TaskParameter="Result" PropertyName="_BundledEngineVersion" />
+    </XmlPeek>
+    <ItemGroup Condition="'$(_BundledEngineVersion)' != ''">
+      <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+        <_Parameter1>BundledEngineVersion</_Parameter1>
+        <_Parameter2>$(_BundledEngineVersion)</_Parameter2>
+      </AssemblyAttribute>
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <PackageReference Include="ppy.SDL3-CS" Version="2026.629.0">
+      <Aliases>ppysdl</Aliases>
+      <ExcludeAssets>native</ExcludeAssets>
+    </PackageReference>
+    <PackageReference Include="MonoGame.Library.OpenAL" Version="1.24.3.4">
+      <ExcludeAssets>native</ExcludeAssets>
+    </PackageReference>
+    <PackageReference Include="SharpZstd.Interop" Version="1.5.2-beta2">
+      <ExcludeAssets>native</ExcludeAssets>
+    </PackageReference>
+    <PackageReference Include="SpaceWizards.Sodium" Version="0.3.0">
+      <ExcludeAssets>native</ExcludeAssets>
+    </PackageReference>
+    <PackageReference Include="libsodium" Version="1.0.20.1">
+      <ExcludeAssets>native</ExcludeAssets>
+    </PackageReference>
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.2" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <UseSystemSqlite>True</UseSystemSqlite>
+  </PropertyGroup>
+
+  <!-- Release signing: one permanent key for all builds so APKs update
+       over each other. Passwords/alias come from env (CI secrets). -->
+  <PropertyGroup Condition="'$(Configuration)' == 'Release' and '$(AndroidSigningKeyStore)' != ''">
+    <AndroidKeyStore>True</AndroidKeyStore>
+    <AndroidSigningKeyAlias>$(AndroidSigningKeyAlias)</AndroidSigningKeyAlias>
+    <AndroidSigningKeyPass>$(AndroidSigningKeyPass)</AndroidSigningKeyPass>
+    <AndroidSigningStorePass>$(AndroidSigningStorePass)</AndroidSigningStorePass>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AndroidNativeLibrary Include="lib\arm64-v8a\*.so" />
+    <AndroidNativeLibrary Include="lib\x86_64\*.so" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="logo-long.png" />
+    <AndroidAsset Include="$(BaseIntermediateOutputPath)mobile-assets/resources.zip" Link="resources.zip" />
+    <AndroidAsset Include="$(BaseIntermediateOutputPath)mobile-assets/client_assemblies.zip" Link="client_assemblies.zip" />
+  </ItemGroup>
+
+  <Target Name="BuildAndroidResourcePack" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec Command="$(PythonCommand) &quot;$(MSBuildProjectDirectory)/../scripts/build-android-resources.py&quot; &quot;$(MSBuildProjectDirectory)/$(BaseIntermediateOutputPath)mobile-assets/resources.zip&quot;" />
+  </Target>
+
+  <Target Name="BuildAndroidClientAssembliesPack" AfterTargets="ResolveProjectReferences" BeforeTargets="UpdateAndroidAssets" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Exec Command="$(PythonCommand) &quot;$(MSBuildProjectDirectory)/../scripts/build-android-client-assemblies.py&quot; &quot;$(MSBuildProjectDirectory)/$(BaseIntermediateOutputPath)mobile-assets/client_assemblies.zip&quot;" />
+  </Target>
+
+  <ItemGroup>
+    <AndroidEnvironment Include="environment.txt" />
+  </ItemGroup>
+
+  <Target Name="RemoveNuGetConflictLibs" BeforeTargets="ResolveAssemblyReferences;ResolvePackageAssets;_CreateAssemblyStore;_BuildApkEmbed;_ProcessNativeLibraries">
+    <ItemGroup>
+      <AndroidNativeLibrary Remove="@(AndroidNativeLibrary)" Condition="('%(FileName)' == 'libsodium' or '%(FileName)' == 'libzstd' or '%(FileName)' == 'libopenal' or '%(FileName)' == 'libfreetype' or '%(FileName)' == 'libSDL3' or '%(FileName)' == 'SDL3') and !$([System.String]::new('%(FullPath)').Contains('Content.Android'))" />
+      <None Remove="@(None)" Condition="('%(FileName)' == 'libsodium' or '%(FileName)' == 'libzstd' or '%(FileName)' == 'libopenal' or '%(FileName)' == 'libfreetype' or '%(FileName)' == 'libSDL3' or '%(FileName)' == 'SDL3') and !$([System.String]::new('%(FullPath)').Contains('Content.Android'))" />
+      <Content Remove="@(Content)" Condition="('%(FileName)' == 'libsodium' or '%(FileName)' == 'libzstd' or '%(FileName)' == 'libopenal' or '%(FileName)' == 'libfreetype' or '%(FileName)' == 'libSDL3' or '%(FileName)' == 'SDL3') and !$([System.String]::new('%(FullPath)').Contains('Content.Android'))" />
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="('%(FileName)' == 'libsodium' or '%(FileName)' == 'libzstd' or '%(FileName)' == 'libopenal' or '%(FileName)' == 'libfreetype' or '%(FileName)' == 'libSDL3' or '%(FileName)' == 'SDL3') and !$([System.String]::new('%(FullPath)').Contains('Content.Android'))" />
+    </ItemGroup>
+  </Target>
+  <Target Name="FilterSatellitesBeforeCompression" BeforeTargets="_CollectAssembliesToCompress">
+    <ItemGroup>
+      <_AndroidResolvedSatellitePaths Remove="@(_AndroidResolvedSatellitePaths)" />
+      <_ShrunkUserAssemblies Remove="@(_ShrunkUserAssemblies)" Condition="$([System.String]::new('%(FullPath)').Contains('.resources.'))" />
+      <_ShrunkFrameworkAssemblies Remove="@(_ShrunkFrameworkAssemblies)" Condition="$([System.String]::new('%(FullPath)').Contains('.resources.'))" />
+    </ItemGroup>
+  </Target>
+  <Target Name="FilterSatelliteAssemblies" BeforeTargets="_BuildApkEmbed;_CreateAssemblyStore;_BuildApk;CreateAssemblyStore;WrapAssembliesAsSharedLibraries">
+    <ItemGroup>
+      <_BuildApkResolvedUserAssemblies Remove="@(_BuildApkResolvedUserAssemblies)" Condition="$([System.String]::new('%(FullPath)').Contains('.resources.'))" />
+      <_BuildApkResolvedFrameworkAssemblies Remove="@(_BuildApkResolvedFrameworkAssemblies)" Condition="$([System.String]::new('%(FullPath)').Contains('.resources.'))" />
+      <ResolvedUserAssemblies Remove="@(ResolvedUserAssemblies)" Condition="$([System.String]::new('%(FullPath)').Contains('.resources.'))" />
+      <ResolvedFrameworkAssemblies Remove="@(ResolvedFrameworkAssemblies)" Condition="$([System.String]::new('%(FullPath)').Contains('.resources.'))" />
+      <_BuildApkAssembliesToAddToArchive Remove="@(_BuildApkAssembliesToAddToArchive)" Condition="$([System.String]::new('%(FullPath)').Contains('.resources.'))" />
+      <ReferenceSatellitePaths Remove="@(ReferenceSatellitePaths)" />
+      <IntermediateSatelliteAssembliesWithTargetPath Remove="@(IntermediateSatelliteAssembliesWithTargetPath)" />
+    </ItemGroup>
+  </Target>
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+  <Import Project="CustomTargets.targets" />
+  <PropertyGroup>
+    <_AndroidXA1030>false</_AndroidXA1030>
+  </PropertyGroup>
+</Project>

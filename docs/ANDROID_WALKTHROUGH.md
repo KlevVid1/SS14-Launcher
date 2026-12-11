@@ -1,0 +1,80 @@
+# ANDROID_WALKTHROUGH.md — SS14 Android build log / handoff
+
+Sources of truth: Copilot Chat history in `~/.config/Code - OSS/User/globalStorage/emptyWindowChatSessions/4d227df5-*.jsonl` (previous agent ran out of Copilot quota before writing these docs), `mobile-reference/` (clone of SolomonNumb1/space-station-14-mobile), this repo's git status.
+
+## Timeline
+
+1. **Base port attempt.** Cloned SS14 to `/mnt/B/SS14`, installed .NET 10 + Android workload + SDK (API 36) + JDK + NDK 26.3 — all on `/mnt/B`.
+2. **First blockers.** `XA5300` before SDK existed; then `android-arm64` RID leaked into plain `net10.0` `Robust.Client` ref → missing `Microsoft.NETCore.App.Runtime.android-arm64` runtime pack. `GlobalPropertiesToRemove` attempts in `RobustToolbox/Imports/Client.props` were reverted by the previous agent.
+3. **Simple launcher (done, tested by previous agent).** Standalone launcher APK (`com.spacewizards.ss14`, 3.6 MB): server list + manual `host:port`, SAF folder picker with persistent URI permission, honest "game module not connected" status. Installed and launched on real Redmi 9 (Android 14/API 34, arm64-v8a) via ADB; no crashes. SAF cannot grant the storage root — needs a nested folder. Backup: `/tmp/opencode/simple-launcher-backup/`.
+4. **Switch to reference port (in progress when quota died).**
+   - `mobile-reference` cloned; patches `mobile.patch`, `mobile-lidgren.patch`, `client-fixes.patch` applied to `RobustToolbox/` (incl. `Lidgren.Network/`) and root — verified applied via `git apply --check --reverse`.
+   - `Robust.Client` and `Content.Client` desktop builds: 0 errors (`.robust-mobile-build.log`, `.content-mobile-build.log`).
+   - Native libs built for arm64/Android 21: SDL3, FreeType, OpenAL + `libopenal_hook` — done; zstd configure had run but no `.so` copied yet; libsodium not started.
+5. **This session (assembly only, no device testing).**
+   - Ported `mobile-reference/Content.Android/` → `Content.Android/` (full launcher + SDL host + offline sandbox), adapted csproj paths `../space-station-14/...` → `../...`, adapted the two `scripts/build-android-*.py` packers to repo-root layout.
+   - Built remaining natives: `libzstd.so` (zstd 1.5.7, existing source in `mobile-reference/native-build/zstd`) and `libsodium.so` (1.0.20-RELEASE via `dist-build/android-armv8-a.sh`, NDK 26.3) → `Content.Android/lib/arm64-v8a/`.
+   - Staged clean ACZ assemblies: `.clean-acz-bin/` ← `bin/Content.Client/{Content.Client,Content.Shared,Content.Shared.Database}.dll`, exported as `SS14_ACZ_CLIENT_BIN`.
+   - Started full Release APK build (log: `.build-android-full.log`).
+   - **Result: BUILD SUCCEEDED** (rc=0, 0 errors, 701 warnings, 7m52s). APK:
+     `Content.Android/bin/Release/net10.0-android/io.spacestation14.android-Signed.apk` — 373 MB,
+     debug-signed (no release keystore configured), contains `assets/resources.zip` (218 MB),
+     `assets/client_assemblies.zip` and all `lib/arm64-v8a/*.so`. Not installed/tested on device (per user).
+     Warnings to know: `XA0141` — native libs lack 16 KB page size alignment (Android 16 will require it;
+     fine for Redmi 9 / Android 14); `XA4301` duplicates ignored (harmless).
+   - **PC-launcher UI parity (this session, green build 12:42, 0 errors):** shell rewritten to match
+     SS14.Launcher's `MainWindowContent`: header (logo 58dp, Discord + Website links, account dropdown
+     right-aligned), 2dp gold line, content pages, and a **bottom tab strip** (`TabStripPlacement=Bottom`)
+     with Home / Servers / News / Options + version bottom-right.
+     Pages: Home = favorites (gold "Favorite Servers" heading, +/refresh, footer Direct Connect /
+     Run content bundle), Servers = ListText line, table header (name/time/players/connect), list and
+     PC-style bottom row (search/filters/refresh), News = RSS from spacestation14.com/post/index.xml
+     (headline buttons -> browser), Options = language switch, account settings, Compatibility mode
+     (maps to `display.compat` cvar for the GLES path), Controls & Settings, sandbox, logs, clear
+     engines/server content. Direct Connect is a dialog like PC's `DirectConnectDialog` (not a tab).
+     Login gate (previous work) unchanged: logged-out shows full-screen login/TFA.
+     Files: `LauncherActivity.PcShell.cs` (new), `LauncherActivity.cs` shell/enum/RenderServerList,
+     `LauncherActivity.Favorites.cs` heading style; new strings `launcher_news_*`, `launcher_options_*`,
+     `launcher_direct_*`, `launcher_run_bundle` (EN+RU). Not device-tested.
+   - **Login gate (earlier work, kept):** `LauncherActivity.PcLogin.cs` mirrors
+     `MainWindowLogin`/`LoginView`/`AuthTfaView`: logged-out users get a full-screen login (username,
+     password + Show password, Forgot/Resend via account site, Register, separate 6-digit TFA screen with
+     recovery-code and cancel) instead of tab content. Guest name remains a mobile-only alternative and
+     the login bottom stripe carries Logs + Offline Sandbox. Strings `launcher_pc_*` in EN+RU.
+
+   - **Game folder picker (this session):** `Launcher/Storage/GameFolderStorage.cs` +
+     `LauncherActivity.GameFolder.cs`. Options has "Game folder" (pick via SAF `ACTION_OPEN_DOCUMENT_TREE`,
+     persisted read grant); first launch after the disclaimer prompts once (delayed 600 ms so the
+     disclaimer dismisses first). The scanner looks for `resources.zip` or `Resources/manifest.yml`
+     (root + one level down); on success it imports into `filesDir/game_content/` and the launcher can
+     mount it (`--mount-zip` / new `--mount-dir`) and skip ACZ downloads when "Use local game files"
+     is on. Verified on device: picking `Space Station 14 Playtest` (desktop Steam launcher binary
+     folder, no content) correctly reports "nothing usable found"; picking a folder with
+     `Resources/manifest.yml` imports and updates the Options label.
+   - **Manifest fix:** the merged manifest only had INTERNET/ACCESS_NETWORK_STATE (root
+     `Content.Android/AndroidManifest.xml` won), so `startForeground` was denied and the sandbox service
+     was killed/restarted. Root manifest now carries FOREGROUND_SERVICE, FOREGROUND_SERVICE_DATA_SYNC,
+     POST_NOTIFICATIONS, WAKE_LOCK, RECORD_AUDIO + microphone feature.
+   - **Sandbox on weak devices:** `StartForegroundService` was replaced with `StartService` from the
+     visible launcher (no 5 s deadline on slow mono init; fixed the ANR). Sandbox dialog now detects
+     total RAM and shows a red warning + confirmation under 6 GB (Redmi 9 has 2.8 GB).
+   - **Device test (Redmi 9, Android 14, 2.8 GB RAM):** installed and verified: disclaimer, login gate
+     (no tabs while logged out), guest login, header links, Home/Servers/News/Options, hub list
+     (176 servers), News RSS, Options incl. game folder flow, Direct Connect dialog, server `/info`
+     fetch and ACZ content download start (foreground service OK, progress UI). Full content download
+     (6808 files, CPU-bound) was cancelled — not completed on this device. Not verified: entering a
+     live round.
+
+## Known traps
+
+- `/mnt/B/java21` is actually OpenJDK 17. It built the simple APK; if the full build demands JDK 21 features, install a real JDK 21 under `/mnt/B`.
+- `scripts/build-native-libs.sh` still assumes the reference repo layout (clones into `./native-build`, expects `Content.Android/lib/...` relative to its cwd). To rebuild natives from scratch: run it from `mobile-reference/` (where the sources already are) and copy the `.so`s over — or adapt paths first.
+- `Content.Android.csproj` (reference) sets `RunAOTCompilation=true`, `AndroidLinkMode=None`, min SDK 26 — assembly-only builds are slow/heavy; expect several minutes.
+- App id changes vs simple launcher: `io.spacestation14.android` (ref) vs `com.spacewizards.ss14` (simple) — they install side by side.
+- Resource/assembly zip targets run Python scripts at build time and need `Resources/manifest.yml` etc. present (they are, in root `Resources/`).
+
+## Next (only after user permits testing)
+
+1. Green APK → `ls -lh Content.Android/bin/Release/net10.0-android/android-arm64/*.apk`, `apksigner verify`.
+2. `adb install -r <apk>` on Redmi 9, launch, `adb logcat` — device was connected earlier via ADB.
+3. Steam playtest folder the user dropped in phone root: use only as resource/data source; desktop binaries won't run on Android.

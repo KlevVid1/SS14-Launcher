@@ -1,0 +1,21 @@
+# Build output
+bin/
+obj/
+*.apk
+*.aab
+*.keystore
+
+# Local caches
+.nuget/
+dotnet-home/
+native-build/
+.clean-acz-bin/
+
+# IDE / OS
+.vs/
+.idea/
+.vscode/
+.DS_Store
+
+# Notes and logs
+*.log
