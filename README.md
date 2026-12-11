@@ -64,7 +64,11 @@ The APK lands in `game/Content.Android/bin/Release/net10.0-android/`.
 Native libraries in `Content.Android/lib/arm64-v8a/` are prebuilt; to rebuild them run
 `./scripts/build-native-libs.sh` from the repo root (see `THIRD_PARTY_NATIVES.md`).
 
-Install with `adb install -r <apk>` (package id `io.spacestation14.android`).
+## Download
+
+Grab the ready-made APK from the [latest release](https://github.com/KlevVid1/SS14-Launcher/releases/latest)
+(`SS14-Android-<version>.apk`), then install it on the phone (Allow install from unknown sources) or
+with `adb install -r <apk>` (package id `io.spacestation14.android`).
 
 ## Local test server (LAN)
 
