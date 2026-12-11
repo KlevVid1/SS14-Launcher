@@ -2097,6 +2097,31 @@ public sealed partial class LauncherActivity : Activity
             var serverAddress = parsedAddress.ToString();
             var connectAddress = UriHelper.GetConnectAddress(serverInfo, parsedAddress);
 
+            // LAN/dev server with the same engine build: the APK already bundles matching
+            // resources, and a dev server does not host ACZ content. Mount the bundled
+            // resources instead of trying to download from it.
+            if (IsPrivateHost(parsedAddress.Host) &&
+                EngineMatchesBundled(build.EngineVersion) &&
+                FilesDir?.AbsolutePath is { } filesRoot)
+            {
+                var bundledZip = Path.Combine(filesRoot, "resources.zip");
+                if (!File.Exists(bundledZip))
+                {
+                    _overlayText.Text = GetString(Resource.String.launcher_preparing_bundled);
+                    await Task.Run(() => BundledResources.EnsurePresent(this, filesRoot));
+                }
+
+                if (File.Exists(bundledZip))
+                {
+                    global::Android.Util.Log.Info("SS14Launcher", $"LAN server: using bundled content {bundledZip}");
+                    Window?.ClearFlags(WindowManagerFlags.KeepScreenOn);
+                    _overlayText.Text = GetString(Resource.String.launcher_launching_game);
+                    LaunchGameWithZip(null, serverInfo, serverAddress, forceFallback,
+                        (GameFolderStorage.ContentKind.Zip, bundledZip));
+                    return;
+                }
+            }
+
             // Local game folder: mount the user's resources instead of downloading.
             if (GameFolderStorage.UseLocalContent(this) && GameFolderStorage.GetLocalContent(this) is { } localContent)
             {
@@ -2329,6 +2354,43 @@ public sealed partial class LauncherActivity : Activity
             _overlayBox.Visibility = ViewStates.Gone;
             Toast.MakeText(this, FormatText(Resource.String.launcher_download_failed, error), ToastLength.Long)?.Show();
         });
+    }
+
+    private static bool IsPrivateHost(string host)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+            return false;
+        if (host.EndsWith(".local", StringComparison.OrdinalIgnoreCase) || host == "localhost")
+            return true;
+        if (!System.Net.IPAddress.TryParse(host, out var ip) ||
+            ip.AddressFamily != System.Net.Sockets.AddressFamily.InterNetwork)
+            return false;
+
+        var b = ip.GetAddressBytes();
+        return b[0] == 10 ||
+               (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+               (b[0] == 192 && b[1] == 168) ||
+               b[0] == 127;
+    }
+
+    private static bool EngineMatchesBundled(string? serverEngine)
+    {
+        static Version? Parse(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return null;
+            var core = value.Split('-', '+')[0];
+            return Version.TryParse(core, out var v) ? v : null;
+        }
+
+        var bundled = Parse(MainActivity.BundledEngineVersion);
+        var server = Parse(serverEngine);
+        if (bundled == null || server == null)
+            return false;
+
+        return bundled.Major == server.Major &&
+               bundled.Minor == server.Minor &&
+               Math.Max(bundled.Build, 0) == Math.Max(server.Build, 0);
     }
 
     private void LaunchGameWithZip(
@@ -3154,7 +3216,8 @@ public sealed partial class LauncherActivity : Activity
         intent.PutExtra("cvar_raw_mobile.touch_controls", touchEnabled ? "true" : "false");
         var floatingStick = prefs.GetBoolean("mobile_floating_stick", true);
         intent.PutExtra("cvar_raw_mobile.floating_stick", floatingStick ? "true" : "false");
-        var guiScale = prefs.GetFloat("gui_scale", 1.0f);
+        // Phone screens need a larger UI than the desktop default.
+        var guiScale = prefs.GetFloat("gui_scale", 2.0f);
         intent.PutExtra("cvar_raw_display.uiScale", guiScale.ToString("F2", CultureInfo.InvariantCulture));
         if (prefs.Contains("mobile_layout"))
         {

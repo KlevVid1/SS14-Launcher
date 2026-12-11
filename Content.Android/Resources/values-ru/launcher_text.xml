@@ -166,4 +166,5 @@
     <string name="launcher_sandbox_low_ram_title">Не рекомендуется</string>
     <string name="launcher_sandbox_low_ram_confirm" formatted="false">Обнаружено всего {0} ГБ ОЗУ. Локальный сервер и игра на одном устройстве почти наверняка упрутся в память. Всё равно запустить?</string>
     <string name="launcher_game_folder_choose_zip">Выбрать .zip</string>
+    <string name="launcher_preparing_bundled">Готовим встроенный контент…</string>
 </resources>

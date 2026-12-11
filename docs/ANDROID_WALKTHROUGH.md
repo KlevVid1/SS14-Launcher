@@ -80,6 +80,32 @@ Sources of truth: Copilot Chat history in `~/.config/Code - OSS/User/globalStora
      playable local round is not expected there. A real-server join still needs the ACZ download to
      finish.
 
+   - **Touch input (critical fix):** SDL's touch-mouse hint is kept at `0`; instead
+     `UserInterfaceManager.TouchFinger` now converts fingers the HUD did not claim into mouse
+     move + left click. Before this, touches only reached the mobile overlay, so the game UI and
+     world ignored taps (only HUD buttons like ESC/EDIT worked) and at most hover highlights
+     appeared. Verified on device: tapping the rules acceptance, opening the game menu (ESC) and
+     the Options window works with a finger.
+   - **UI scale:** launcher passes `display.uiScale = 2.0` by default (was 1.0) so the in-game UI
+     and windows are usable on a phone. Configurable via Controls & Settings → In-Game UI Scale.
+   - **LAN test server:** built from this repo, config at `server-local/server_config.toml`,
+     data in `server-local/data`. Run (server binary must be built without `FullRelease` so it keeps
+     `OutputType=Exe`):
+     ```
+     dotnet build Content.Server/Content.Server.csproj -c Release
+     dotnet bin/Content.Server/Content.Server.dll --config-file server-local/server_config.toml \
+       --data-dir server-local/data --cvar auth.mode=2 --cvar game.map=Saltern \
+       --cvar game.map_rotation=false --cvar game.lobbyenabled=false \
+       --cvar build.download_url=http://<lan-ip>:1212/client.zip \
+       --cvar build.manifest_url=http://<lan-ip>:1212/manifest.txt
+     ```
+     The `build.download_url` override is what makes `/info` fast: without it the status host
+     synthesizes an ACZ manifest (~7s) and a broken pipe on a timeout can crash the server (also
+     patched: the status host no longer rethrows while sending its own error response).
+   - **Verified LAN join (Redmi 9 → 192.168.1.249):** `/info` served, launcher used bundled
+     resources, client handshake + serializer handshake, session `AndroidPlayer`, spawned as
+     `Falena Nightwish (MobMoth)` on Saltern, game menu and Options open by touch.
+
 ## Known traps
 
 - `/mnt/B/java21` is actually OpenJDK 17. It built the simple APK; if the full build demands JDK 21 features, install a real JDK 21 under `/mnt/B`.

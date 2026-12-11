@@ -2464,7 +2464,7 @@ index 79cdf03b5..efe3b870d 100644
          }
  
 diff --git a/Robust.Client/Graphics/Clyde/Windowing/Sdl3.cs b/Robust.Client/Graphics/Clyde/Windowing/Sdl3.cs
-index a02709bfa..df76c7ac7 100644
+index a02709bfa..06821c6d1 100644
 --- a/Robust.Client/Graphics/Clyde/Windowing/Sdl3.cs
 +++ b/Robust.Client/Graphics/Clyde/Windowing/Sdl3.cs
 @@ -1,4 +1,4 @@
@@ -2473,15 +2473,17 @@ index a02709bfa..df76c7ac7 100644
  using System.Runtime.CompilerServices;
  using System.Runtime.InteropServices;
  using System.Threading;
-@@ -55,6 +55,7 @@ internal partial class Clyde
+@@ -55,6 +55,9 @@ internal partial class Clyde
  
              SDL.SDL_SetHint(SDL.SDL_HINT_MOUSE_FOCUS_CLICKTHROUGH, "1");
              SDL.SDL_SetHint(SDL.SDL_HINT_IME_IMPLEMENTED_UI, "composition");
++            // Touch is translated to the mouse by UserInterfaceManager.TouchFinger; SDL's own
++            // synthetic mouse events would double-fire next to the mobile HUD.
 +            SDL.SDL_SetHint(SDL.SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
  
              // SDL3's GameInput support is currently broken and leaving it on
              // causes a "that operation is not supported" error to be logged on startup.
-@@ -65,6 +66,7 @@ internal partial class Clyde
+@@ -65,6 +68,7 @@ internal partial class Clyde
              SDL.SDL_SetHint(SDL.SDL_HINT_MAC_OPENGL_ASYNC_DISPATCH, "1");
  #endif
  
@@ -3305,7 +3307,7 @@ index 72575887c..f6cab0f82 100644
  
          Stylesheet = new Stylesheet(new StyleRule[]
 diff --git a/Robust.Client/UserInterface/UserInterfaceManager.Input.cs b/Robust.Client/UserInterface/UserInterfaceManager.Input.cs
-index 274aa2abc..f8a5fe966 100644
+index 274aa2abc..5a158b6e5 100644
 --- a/Robust.Client/UserInterface/UserInterfaceManager.Input.cs
 +++ b/Robust.Client/UserInterface/UserInterfaceManager.Input.cs
 @@ -46,6 +46,29 @@ internal partial class UserInterfaceManager
@@ -3440,16 +3442,43 @@ index 274aa2abc..f8a5fe966 100644
          // Update which control is considered hovered.
          var newHovered = MouseGetControl(mouseMoveEventArgs.Position);
          SetHovered(newHovered);
-@@ -583,4 +687,12 @@ internal partial class UserInterfaceManager
+@@ -583,4 +687,39 @@ internal partial class UserInterfaceManager
  
          return pos - control.GlobalPosition;
      }
 +
++    private long? _touchMouseFinger;
++
 +    public void TouchFinger(TouchFingerEventArgs args)
 +    {
-+        if (MobileOverlay != null && MobileOverlay.VisibleInTree)
++        if (MobileOverlay != null && MobileOverlay.VisibleInTree && MobileOverlay.HandleTouch(args))
++            return;
++
++        // Everything the HUD did not claim drives the regular mouse so the game UI and the
++        // world stay usable with a single finger.
++        switch (args.Action)
 +        {
-+            MobileOverlay.HandleTouch(args);
++            case TouchFingerAction.Down:
++                if (_touchMouseFinger == null)
++                {
++                    _touchMouseFinger = args.FingerId;
++                    _clyde.SetSyntheticMousePosition(args.Coordinates);
++                    _inputManager.KeyDown(new KeyEventArgs(Keyboard.Key.MouseLeft, false, false, false, false, false, 0));
++                }
++                break;
++            case TouchFingerAction.Motion:
++                if (args.FingerId == _touchMouseFinger)
++                    _clyde.SetSyntheticMousePosition(args.Coordinates);
++                break;
++            case TouchFingerAction.Up:
++            case TouchFingerAction.Cancel:
++                if (args.FingerId == _touchMouseFinger)
++                {
++                    _clyde.SetSyntheticMousePosition(args.Coordinates);
++                    _inputManager.KeyUp(new KeyEventArgs(Keyboard.Key.MouseLeft, false, false, false, false, false, 0));
++                    _touchMouseFinger = null;
++                }
++                break;
 +        }
 +    }
  }
@@ -3649,6 +3678,28 @@ index b123184b3..c4a80ddc5 100644
          /// <summary>
          ///     Whether content sandboxing will be enabled & enforced.
          /// </summary>
+diff --git a/Robust.Server/ServerStatus/StatusHost.cs b/Robust.Server/ServerStatus/StatusHost.cs
+index 402905555..f69159f62 100644
+--- a/Robust.Server/ServerStatus/StatusHost.cs
++++ b/Robust.Server/ServerStatus/StatusHost.cs
+@@ -74,7 +74,16 @@ namespace Robust.Server.ServerStatus
+             catch (Exception e)
+             {
+                 _httpSawmill.Error($"Exception in StatusHost: {e}");
+-                await apiContext.RespondErrorAsync(HttpStatusCode.InternalServerError);
++                // The client may have disconnected (broken pipe); failing to write the
++                // error response must not take the whole server process down.
++                try
++                {
++                    await apiContext.RespondErrorAsync(HttpStatusCode.InternalServerError);
++                }
++                catch (Exception inner)
++                {
++                    _httpSawmill.Warning($"Failed to send error response: {inner.Message}");
++                }
+             }
+ 
+             /*
 diff --git a/Robust.Shared.CompNetworkGenerator/ComponentNetworkGenerator.cs b/Robust.Shared.CompNetworkGenerator/ComponentNetworkGenerator.cs
 index ae8177b9b..78d911902 100644
 --- a/Robust.Shared.CompNetworkGenerator/ComponentNetworkGenerator.cs

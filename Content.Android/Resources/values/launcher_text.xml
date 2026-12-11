@@ -166,4 +166,5 @@
     <string name="launcher_sandbox_low_ram_title">Not recommended</string>
     <string name="launcher_sandbox_low_ram_confirm" formatted="false">Only {0} GB of RAM detected. Local server + game on one device will very likely run out of memory. Start anyway?</string>
     <string name="launcher_game_folder_choose_zip">Choose .zip</string>
+    <string name="launcher_preparing_bundled">Preparing bundled content…</string>
 </resources>

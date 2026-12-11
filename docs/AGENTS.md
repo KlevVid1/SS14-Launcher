@@ -36,9 +36,15 @@ https://github.com/SolomonNumb1/space-station-14-mobile (local clone: `mobile-re
 - Sandbox uses `StartService` (not `StartForegroundService`) from the visible launcher; low-RAM
   (<6 GB) shows a warning + confirmation. Redmi 9 has 2.8 GB — do not expect a playable local server.
 - Device-tested 2026-12-11: launcher, login/guest, tabs, hub, news, options, game-folder flow (nested
-  folder + zip import), direct connect, /info + ACZ download start, **game client reaches the main
-  menu with touch controls** (offline sandbox path). Full server download + live round not completed;
-  local server restarts on this 2.8 GB device.
+  folder + zip import), direct connect, `/info` + ACZ download start, game client reaches the main
+  menu, **LAN server join works: handshake, session, spawn on Saltern and in-game UI clicks**.
+- LAN dev servers: a dev server does not host ACZ content, so the launcher skips the download when
+  the host is private (10/172.16-31/192.168) and the engine version matches the bundled one, mounting
+  the APK's own `resources.zip` instead. Local test server lives in `server-local/` (run command in
+  `ANDROID_WALKTHROUGH.md`).
+- Touch: SDL touch mouse events stay disabled; `UserInterfaceManager.TouchFinger` drives the mouse
+  itself (move + left button) for everything the mobile HUD did not claim. Default in-game UI scale
+  is `2.0` (`display.uiScale`) on Android.
 - `scripts/build-android-{resources,client-assemblies}.py` adapted to repo-root layout. `scripts/build-native-libs.sh` copied as-is (still assumes ref layout; see walkthrough).
 - Native libs in `Content.Android/lib/arm64-v8a/`: `libSDL3.so`, `libfreetype{,6}.so`, `libopenal.so`, `libopenal_hook.so`, `libzstd.so`, `libsodium.so` (all arm64, Android 21). SDL3/FreeType/OpenAL were built by the previous agent; **zstd + sodium finished in this session** (sources/build dirs under `mobile-reference/native-build/`).
 - Clean ACZ assemblies staged in `.clean-acz-bin/` (from `bin/Content.Client/`, built before patches).
