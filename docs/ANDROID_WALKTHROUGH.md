@@ -106,6 +106,42 @@ Sources of truth: Copilot Chat history in `~/.config/Code - OSS/User/globalStora
      resources, client handshake + serializer handshake, session `AndroidPlayer`, spawned as
      `Falena Nightwish (MobMoth)` on Saltern, game menu and Options open by touch.
 
+## Performance notes (measured on Redmi 9: 2.8 GB, 2340x1080, Android 14)
+
+The client is **CPU bound**, not GPU bound: during gameplay the render surface resolution makes
+almost no difference (720p vs native 1080p: +1 FPS), the GPU driver thread sits at ~13% and the
+main `SDLThread` stays at ~88% of one core.
+
+Enable the built-in breakdown with `perf.log_interval=5` (launcher: Controls & Settings →
+Sensitivity & Video → *Log Frame Timings*). A typical frame in a station corridor:
+
+```
+perf:     fps=20 tick=14ms update=2ms render=33ms
+clyde:    ui=30ms (viewport=24ms: lights 13ms, entities 6ms, grids 0.8ms, overlays 2.5ms)
+overlay:  RoofOverlay 6.5ms, SunShadowOverlay 5.5ms, LightBlur 1ms, Stencil 0.9ms
+```
+
+What actually moves the needle, in order:
+
+| Change | Saving | Notes |
+| --- | --- | --- |
+| Sun shadows off (`light.sun_shadows=false`) | ~5.5 ms | Cosmetic only, default off in the launcher |
+| Roof overlay off (`light.roof_overlay=false`) | ~6.5 ms | Keeps room contents hidden normally, so it is a gameplay choice |
+| Camera zoom 1.2–1.4 (`viewport.display_scale`) | ~4 ms | ~27% fewer visible tiles/sprites at 1.4 |
+| Lighting off (`light.enabled=false`) | ~13 ms | Removes darkness and the FOV cone: a cheat, not exposed in the UI |
+| Render resolution 900p/720p | ~1 ms | Only helps GPUs; useless here |
+
+Memory matters as much as raw CPU: on a 2.8 GB device the process sits at ~350 MB managed heap
+plus ~270 MB of GL textures, and the difference goes straight into swap (`SwapFree: 0`), which
+makes `kswapd0` burn CPU and produces the 12–14 FPS dips. `MONO_GC_PARAMS` therefore uses
+`soft-heap-limit=512m` on constrained devices instead of 1 GB.
+
+Implemented optimizations (no visual change):
+- `RoofOverlay` merges horizontal tile runs into single rects and skips the per-tile entity lookup
+  when a grid has no roof entities; both roof kinds are drawn in one render target pass.
+- `ZoomScaledEye` (`viewport.display_scale`) applies a camera zoom without touching the networked
+  eye component, so it works on any server.
+
 ## Known traps
 
 - `/mnt/B/java21` is actually OpenJDK 17. It built the simple APK; if the full build demands JDK 21 features, install a real JDK 21 under `/mnt/B`.

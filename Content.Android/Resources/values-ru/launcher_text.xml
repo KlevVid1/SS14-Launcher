@@ -167,4 +167,13 @@
     <string name="launcher_sandbox_low_ram_confirm" formatted="false">Обнаружено всего {0} ГБ ОЗУ. Локальный сервер и игра на одном устройстве почти наверняка упрутся в память. Всё равно запустить?</string>
     <string name="launcher_game_folder_choose_zip">Выбрать .zip</string>
     <string name="launcher_preparing_bundled">Готовим встроенный контент…</string>
+    <string name="launcher_perf_detailed">Детальные настройки графики</string>
+    <string name="launcher_perf_sun_shadows">Тени от солнца</string>
+    <string name="launcher_perf_sun_shadows_hint">Косметические тени от солнца. Выключение заметно экономит кадровое время.</string>
+    <string name="launcher_perf_roof">Перекрытия (крыша)</string>
+    <string name="launcher_perf_roof_hint">Держит крытые помещения тёмными и скрывает то, что внутри. Если выключить — видно больше карты.</string>
+    <string name="launcher_perf_camera">Масштаб камеры</string>
+    <string name="launcher_perf_camera_hint">Приближение рисует меньше тайлов и спрайтов — это самый большой прирост FPS на телефоне.</string>
+    <string name="launcher_perf_log">Лог таймингов кадра</string>
+    <string name="launcher_perf_log_hint">Пишет в logcat разбивку кадра (tick/update/render) раз в 5 секунд. Для отчётов о проблемах.</string>
 </resources>

@@ -167,4 +167,13 @@
     <string name="launcher_sandbox_low_ram_confirm" formatted="false">Only {0} GB of RAM detected. Local server + game on one device will very likely run out of memory. Start anyway?</string>
     <string name="launcher_game_folder_choose_zip">Choose .zip</string>
     <string name="launcher_preparing_bundled">Preparing bundled content…</string>
+    <string name="launcher_perf_detailed">Detailed Graphics</string>
+    <string name="launcher_perf_sun_shadows">Sun Shadows</string>
+    <string name="launcher_perf_sun_shadows_hint">Cosmetic shadows cast by the sun. Turning them off is a cheap frame rate win.</string>
+    <string name="launcher_perf_roof">Roof / Ceiling Overlay</string>
+    <string name="launcher_perf_roof_hint">Keeps roofed rooms dark and hides what is inside. Turning it off shows more of the map.</string>
+    <string name="launcher_perf_camera">Camera Zoom</string>
+    <string name="launcher_perf_camera_hint">Zooming in draws fewer tiles and sprites, which is the biggest frame rate win on a phone.</string>
+    <string name="launcher_perf_log">Log Frame Timings</string>
+    <string name="launcher_perf_log_hint">Writes a per-second tick/update/render breakdown to logcat. For bug reports.</string>
 </resources>

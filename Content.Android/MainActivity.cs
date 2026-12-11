@@ -490,7 +490,7 @@ namespace Content.Android
 
                 try
                 {
-                    System.Environment.SetEnvironmentVariable("MONO_GC_PARAMS", "major=marksweep,nursery-size=16m");
+                    System.Environment.SetEnvironmentVariable("MONO_GC_PARAMS", "major=marksweep,nursery-size=16m,soft-heap-limit=384m");
                 }
                 catch { }
 
@@ -764,7 +764,12 @@ namespace Content.Android
             try
             {
                 AndroidMonoRuntime.DisableBranchOptimization();
-                System.Environment.SetEnvironmentVariable("MONO_GC_PARAMS", "major=marksweep-conc,nursery-size=32m,soft-heap-limit=1024m");
+                // A 2 GB device has no room for a 1 GB GC heap: letting the heap grow that far pushes
+                // the process into swap and the whole phone starts thrashing. Keeping the limit
+                // tighter costs a little extra GC but keeps frames stable.
+                var gcLimit = IsConstrainedMemoryDevice() ? "512m" : "1024m";
+                System.Environment.SetEnvironmentVariable("MONO_GC_PARAMS",
+                    $"major=marksweep-conc,nursery-size=32m,soft-heap-limit={gcLimit}");
             }
             catch { }
 

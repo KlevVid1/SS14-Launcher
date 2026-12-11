@@ -77,6 +77,9 @@ cd ..
 ./dev-server/run.sh            # prints http://<lan-ip>:1212/info
 ```
 
+The server console is a FIFO: `echo "power_restore" > dev-server/console.fifo` charges every
+battery and switches all APC breakers back on (handy for sandbox rounds that start unpowered).
+
 In the launcher use **Direct Connect** with `ss14://<lan-ip>:1212` (or add it as a favorite).
 For private LAN addresses with a matching engine version the launcher skips the content download
 and mounts the resources bundled in the APK, because development servers do not host ACZ content.
@@ -97,6 +100,17 @@ These are pinned to:
 - SS14 `36c35d45a475d8b5f282af3047b2e887ba64b161`
 - RobustToolbox `df4fc30b8f2e6bbf6b3ad5bc01c97f4767db5da7`
 - Lidgren.Network `4a111ba2e392bc0adcf2b724999c40cbbaae4662`
+
+## Graphics settings that actually matter on a phone
+
+The client is CPU bound on low-end hardware: the render surface resolution barely changes the frame
+rate, while these do (launcher: *Options → Controls & Settings → Sensitivity & Video*):
+
+- **Sun shadows** - ~5.5 ms/frame, cosmetic only (default: off in the Fast profile).
+- **Roof / ceiling overlay** - ~6.5 ms/frame; keeps roofed rooms dark, so turning it off shows more.
+- **Camera zoom 1.2x-1.4x** - ~27% fewer visible tiles/sprites at 1.4x.
+- **In-game UI scale** - 1.5x default; 0.75x-2.5x available.
+- **Log Frame Timings** - writes a per-second tick/update/render breakdown to logcat for bug reports.
 
 ## Contributors
 

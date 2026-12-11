@@ -1629,12 +1629,12 @@ public sealed partial class LauncherActivity : Activity
 
         tuningCol.AddView(LauncherUiHelper.CreateSectionTitle(this, GetString(Resource.String.launcher_display_performance), 8, 6));
 
-        var currentGuiScale = prefs?.GetFloat("gui_scale", 1.0f) ?? 1.0f;
+        var currentGuiScale = prefs?.GetFloat("gui_scale", 1.5f) ?? 1.5f;
         tuningCol.AddView(LauncherUiHelper.CreateSliderRow(
             this,
             GetString(Resource.String.launcher_game_ui_scale),
             GetString(Resource.String.launcher_game_ui_scale_hint),
-            0.75f, 1.5f, 0.05f,
+            0.75f, 2.5f, 0.05f,
             currentGuiScale,
             v => $"{MathF.Round(v * 100)}%",
             val =>
@@ -1722,6 +1722,129 @@ public sealed partial class LauncherActivity : Activity
         }
         gfxCard.AddView(gfxBtnsLayout);
         tuningCol.AddView(gfxCard);
+
+        tuningCol.AddView(LauncherUiHelper.CreateSectionTitle(this, GetString(Resource.String.launcher_perf_detailed), 8, 6));
+
+        AddToggleCard(
+            GetString(Resource.String.launcher_perf_sun_shadows),
+            GetString(Resource.String.launcher_perf_sun_shadows_hint),
+            "sun_shadows",
+            false,
+            v => MainActivity.LaunchCVars["light.sun_shadows"] = v ? "true" : "false");
+
+        AddToggleCard(
+            GetString(Resource.String.launcher_perf_roof),
+            GetString(Resource.String.launcher_perf_roof_hint),
+            "roof_overlay",
+            true,
+            v => MainActivity.LaunchCVars["light.roof_overlay"] = v ? "true" : "false");
+
+        AddToggleCard(
+            GetString(Resource.String.launcher_perf_log),
+            GetString(Resource.String.launcher_perf_log_hint),
+            "perf_logging",
+            false,
+            _ => { });
+
+        var zoomCard = new LinearLayout(this) { Orientation = Orientation.Vertical };
+        zoomCard.Background = LauncherTheme.CreateBox(LauncherTheme.CardBackground, 4, LauncherTheme.Separator);
+        zoomCard.SetPadding((int)(12 * density), (int)(9 * density), (int)(12 * density), (int)(9 * density));
+        zoomCard.LayoutParameters = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
+        {
+            BottomMargin = (int)(6 * density)
+        };
+        var zoomLabel = LauncherUiHelper.CreateBodyText(this, GetString(Resource.String.launcher_perf_camera), 12f, LauncherTheme.Foreground);
+        zoomLabel.Typeface = Typeface.DefaultBold;
+        zoomCard.AddView(zoomLabel);
+        zoomCard.AddView(LauncherUiHelper.CreateBodyText(this, GetString(Resource.String.launcher_perf_camera_hint), 10.5f, LauncherTheme.ForegroundMuted));
+
+        var currentZoom = prefs?.GetString("camera_zoom", "1.0") ?? "1.0";
+        var zoomRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        zoomRow.LayoutParameters = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
+        {
+            TopMargin = (int)(6 * density)
+        };
+        var zoomBtns = new List<Button>();
+        foreach (var val in new[] { "1.0", "1.2", "1.4" })
+        {
+            var isSelZoom = currentZoom == val;
+            var zb = LauncherUiHelper.CreateButton(this, val + "x", isSelZoom ? LauncherTheme.ControlHigh : LauncherTheme.ControlMid, isSelZoom ? Color.White : LauncherTheme.Foreground, null, 11f, true, 30, 3f);
+            zb.LayoutParameters = new LinearLayout.LayoutParams(0, LauncherTheme.Dp(30), 1f) { RightMargin = LauncherTheme.Dp(4) };
+            zb.Click += (_, _) =>
+            {
+                currentZoom = val;
+                prefs?.Edit()?.PutString("camera_zoom", val)?.Apply();
+                MainActivity.LaunchCVars["viewport.display_scale"] = val;
+                foreach (var b in zoomBtns)
+                {
+                    var active = b == zb;
+                    b.Background = LauncherTheme.CreateBox(active ? LauncherTheme.ControlHigh : LauncherTheme.ControlMid, 3);
+                    b.SetTextColor(active ? Color.White : LauncherTheme.Foreground);
+                }
+            };
+            zoomBtns.Add(zb);
+            zoomRow.AddView(zb);
+        }
+        zoomCard.AddView(zoomRow);
+        tuningCol.AddView(zoomCard);
+
+        void AddToggleCard(string title, string hint, string prefKey, bool defaultValue, Action<bool> apply)
+        {
+            var card = new LinearLayout(this) { Orientation = Orientation.Vertical };
+            card.Background = LauncherTheme.CreateBox(LauncherTheme.CardBackground, 4, LauncherTheme.Separator);
+            card.SetPadding((int)(12 * density), (int)(9 * density), (int)(12 * density), (int)(9 * density));
+            card.LayoutParameters = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
+            {
+                BottomMargin = (int)(6 * density)
+            };
+
+            var label = LauncherUiHelper.CreateBodyText(this, title, 12f, LauncherTheme.Foreground);
+            label.Typeface = Typeface.DefaultBold;
+            card.AddView(label);
+            card.AddView(LauncherUiHelper.CreateBodyText(this, hint, 10.5f, LauncherTheme.ForegroundMuted));
+
+            var value = prefs?.GetBoolean(prefKey, defaultValue) ?? defaultValue;
+            var row = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+            row.LayoutParameters = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, ViewGroup.LayoutParams.WrapContent)
+            {
+                TopMargin = (int)(6 * density)
+            };
+
+            Button MakeBtn(string text, bool on) => LauncherUiHelper.CreateButton(
+                this,
+                text,
+                on ? LauncherTheme.ControlHigh : LauncherTheme.ControlMid,
+                on ? Color.White : LauncherTheme.Foreground,
+                null,
+                11f,
+                true,
+                30,
+                3f);
+
+            var onBtn = MakeBtn(GetString(Resource.String.launcher_enabled), value);
+            var offBtn = MakeBtn(GetString(Resource.String.launcher_disabled), !value);
+            onBtn.LayoutParameters = new LinearLayout.LayoutParams(0, LauncherTheme.Dp(30), 1f) { RightMargin = LauncherTheme.Dp(4) };
+            offBtn.LayoutParameters = new LinearLayout.LayoutParams(0, LauncherTheme.Dp(30), 1f);
+
+            void Refresh(bool on)
+            {
+                value = on;
+                onBtn.Background = LauncherTheme.CreateBox(on ? LauncherTheme.ControlHigh : LauncherTheme.ControlMid, 3);
+                offBtn.Background = LauncherTheme.CreateBox(!on ? LauncherTheme.ControlHigh : LauncherTheme.ControlMid, 3);
+                onBtn.SetTextColor(on ? Color.White : LauncherTheme.Foreground);
+                offBtn.SetTextColor(!on ? Color.White : LauncherTheme.Foreground);
+                prefs?.Edit()?.PutBoolean(prefKey, on)?.Apply();
+                apply(on);
+            }
+
+            onBtn.Click += (_, _) => Refresh(true);
+            offBtn.Click += (_, _) => Refresh(false);
+
+            row.AddView(onBtn);
+            row.AddView(offBtn);
+            card.AddView(row);
+            tuningCol.AddView(card);
+        }
 
         AddDownloadSettings(tuningCol);
 
@@ -3217,7 +3340,7 @@ public sealed partial class LauncherActivity : Activity
         var floatingStick = prefs.GetBoolean("mobile_floating_stick", true);
         intent.PutExtra("cvar_raw_mobile.floating_stick", floatingStick ? "true" : "false");
         // Phone screens need a larger UI than the desktop default.
-        var guiScale = prefs.GetFloat("gui_scale", 2.0f);
+        var guiScale = prefs.GetFloat("gui_scale", 1.5f);
         intent.PutExtra("cvar_raw_display.uiScale", guiScale.ToString("F2", CultureInfo.InvariantCulture));
         if (prefs.Contains("mobile_layout"))
         {
@@ -3228,6 +3351,11 @@ public sealed partial class LauncherActivity : Activity
         intent.PutExtra("display_resolution", dispRes);
         var gfxProfile = prefs.GetString("graphics_profile", "fast") ?? "fast";
         intent.PutExtra("graphics_profile", gfxProfile);
+        intent.PutExtra("cvar_raw_light.sun_shadows", prefs.GetBoolean("sun_shadows", false) ? "true" : "false");
+        intent.PutExtra("cvar_raw_light.roof_overlay", prefs.GetBoolean("roof_overlay", true) ? "true" : "false");
+        intent.PutExtra("cvar_raw_viewport.display_scale", prefs.GetString("camera_zoom", "1.0") ?? "1.0");
+        if (prefs.GetBoolean("perf_logging", false))
+            intent.PutExtra("cvar_raw_perf.log_interval", "5");
         // Options tab: PC "Compatibility mode" toggle -> display.compat (GLES path).
         intent.PutExtra("cvar_raw_display.compat", prefs.GetBoolean("display_compat", false) ? "true" : "false");
     }

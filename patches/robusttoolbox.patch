@@ -1348,10 +1348,180 @@ index ee3addaa1..3d2dc0ac3 100644
      }
  }
 diff --git a/Robust.Client/Graphics/Clyde/Clyde.HLR.cs b/Robust.Client/Graphics/Clyde/Clyde.HLR.cs
-index fbec054dd..2e704d232 100644
+index fbec054dd..985e708a9 100644
 --- a/Robust.Client/Graphics/Clyde/Clyde.HLR.cs
 +++ b/Robust.Client/Graphics/Clyde/Clyde.HLR.cs
-@@ -461,6 +461,10 @@ namespace Robust.Client.Graphics.Clyde
+@@ -1,6 +1,7 @@
+ using System;
+ using System.Buffers;
+ using System.Collections.Generic;
++using System.Linq;
+ using System.Numerics;
+ using System.Threading;
+ using OpenToolkit.Graphics.OpenGL4;
+@@ -15,6 +16,7 @@ using Robust.Shared.Map;
+ using Robust.Shared.Map.Components;
+ using Robust.Shared.Maths;
+ using Robust.Shared.Profiling;
++using Robust.Shared.Timing;
+ using Robust.Shared.Utility;
+ 
+ namespace Robust.Client.Graphics.Clyde
+@@ -34,6 +36,25 @@ namespace Robust.Client.Graphics.Clyde
+ 
+         private List<Overlay> _overlays = new();
+ 
++        // perf.log_interval diagnostics: where the GPU-side frame time goes.
++        private double _perfAccumSeconds;
++        private long _perfFrames;
++        private double _perfViewportMs;
++        private double _perfUiMs;
++        private double _perfSwapMs;
++        private double _perfVpMs;
++        private double _perfLightsMs;
++        private double _perfGridsMs;
++        private double _perfEntitiesMs;
++        private double _perfOverlaysMs;
++        private double _perfLastVpMs;
++        private double _perfLastLightsMs;
++        private double _perfLastGridsMs;
++        private double _perfLastEntitiesMs;
++        private double _perfLastOverlaysMs;
++        private readonly Dictionary<string, double> _perfOverlayMs = new();
++        private bool _perfOverlayLogging;
++
+         public void Render()
+         {
+             CheckTransferringScreenshots();
+@@ -84,29 +105,38 @@ namespace Robust.Client.Graphics.Clyde
+                 return;
+             }
+ 
++            var perfFrameSw = RStopwatch.StartNew();
++            var perfViewportSw = RStopwatch.StartNew();
+             foreach (var weak in _viewports.Values)
+             {
+                 if (weak.TryGetTarget(out var viewport) && viewport.AutomaticRender)
+                     RenderViewport(viewport);
+             }
++            var perfViewportMs = perfViewportSw.Elapsed.TotalMilliseconds;
+ 
+             // Clear screen to correct color.
+             ClearFramebuffer(ConvertClearFromSrgb(_userInterfaceManager.GetMainClearColor()));
+ 
++            var perfUiSw = RStopwatch.StartNew();
+             using (DebugGroup("UI"))
+             using (_prof.Group("UI"))
+             {
+                 _userInterfaceManager.Render(_renderHandle);
+                 FlushRenderQueue();
+             }
++            var perfUiMs = perfUiSw.Elapsed.TotalMilliseconds;
+ 
+             TakeScreenshot(ScreenshotType.Final);
+ 
++            var perfSwapSw = RStopwatch.StartNew();
+             using (_prof.Group("Swap buffers"))
+             {
+                 // And finally, swap those buffers!
+                 SwapAllBuffers();
+             }
++            var perfSwapMs = perfSwapSw.Elapsed.TotalMilliseconds;
++
++            AccumulatePerfStats(perfFrameSw.Elapsed.TotalMilliseconds, perfViewportMs, perfUiMs, perfSwapMs);
+ 
+             using (_prof.Group("Stats"))
+             {
+@@ -121,6 +151,60 @@ namespace Robust.Client.Graphics.Clyde
+             }
+         }
+ 
++        private void AccumulatePerfStats(double totalMs, double viewportMs, double uiMs, double swapMs)
++        {
++            var interval = _cfg.GetCVar(CVars.PerfLogInterval);
++            if (interval <= 0)
++                return;
++
++            _perfFrames++;
++            _perfViewportMs += viewportMs;
++            _perfUiMs += uiMs;
++            _perfSwapMs += swapMs;
++            _perfVpMs += _perfLastVpMs;
++            _perfLightsMs += _perfLastLightsMs;
++            _perfGridsMs += _perfLastGridsMs;
++            _perfEntitiesMs += _perfLastEntitiesMs;
++            _perfOverlaysMs += _perfLastOverlaysMs;
++            _perfAccumSeconds += _gameTiming.FrameTime.TotalSeconds;
++            if (_perfAccumSeconds < interval)
++                return;
++
++            var frames = Math.Max(1, _perfFrames);
++            _clydeSawmill.Info(
++                $"clyde perf: frames={_perfFrames} total={totalMs:F2}ms " +
++                $"viewports={_perfViewportMs / frames:F2}ms ui={_perfUiMs / frames:F2}ms " +
++                $"swap={_perfSwapMs / frames:F2}ms gldraws={_debugStats.LastGLDrawCalls} " +
++                $"clydedraws={_debugStats.LastClydeDrawCalls} batches={_debugStats.LastBatches} " +
++                $"lights={_debugStats.TotalLights} shadowlights={_debugStats.ShadowLights} " +
++                $"occluders={_debugStats.Occluders} " +
++                $"| vp={_perfVpMs / frames:F2}ms lights={_perfLightsMs / frames:F2}ms " +
++                $"grids={_perfGridsMs / frames:F2}ms ents={_perfEntitiesMs / frames:F2}ms " +
++                $"ovl={_perfOverlaysMs / frames:F2}ms");
++
++            if (_perfOverlayMs.Count > 0)
++            {
++                var top = _perfOverlayMs
++                    .OrderByDescending(kv => kv.Value)
++                    .Take(6)
++                    .Select(kv => $"{kv.Key}={kv.Value / frames:F2}ms");
++
++                _clydeSawmill.Info($"overlay perf: {string.Join(" ", top)}");
++                _perfOverlayMs.Clear();
++            }
++
++            _perfFrames = 0;
++            _perfViewportMs = 0;
++            _perfUiMs = 0;
++            _perfSwapMs = 0;
++            _perfVpMs = 0;
++            _perfLightsMs = 0;
++            _perfGridsMs = 0;
++            _perfEntitiesMs = 0;
++            _perfOverlaysMs = 0;
++            _perfAccumSeconds = 0;
++        }
++
+         public void RenderNow(IRenderTarget renderTarget, Action<IRenderHandle> callback)
+         {
+             ClearRenderState();
+@@ -147,10 +231,13 @@ namespace Robust.Client.Graphics.Clyde
+ 
+             ResetOverlayDrawState();
+ 
++            var perfOverlaySw = _perfOverlayLogging ? RStopwatch.StartNew() : default;
+             try
+             {
+                 if (!overlay.BeforeDraw(args))
++                {
+                     return;
++                }
+ 
+                 if (overlay.RequestScreenTexture)
+                 {
+@@ -162,6 +249,13 @@ namespace Robust.Client.Graphics.Clyde
+                     ClearFramebuffer(default);
+ 
+                 overlay.Draw(args);
++
++                if (_perfOverlayLogging)
++                {
++                    var perfKey = $"{overlay.GetType().Name}:{space}";
++                    _perfOverlayMs.TryGetValue(perfKey, out var perfPrev);
++                    _perfOverlayMs[perfKey] = perfPrev + perfOverlaySw.Elapsed.TotalMilliseconds;
++                }
+             }
+             catch (Exception e)
+             {
+@@ -461,6 +555,10 @@ namespace Robust.Client.Graphics.Clyde
                          _entityManager.EventBus.RaiseLocalEvent(sprite.Owner, ref args, false);
                      }
                  }
@@ -1362,11 +1532,89 @@ index fbec054dd..2e704d232 100644
                  finally
                  {
                      _postShaderEventEntries.Clear();
+@@ -688,6 +786,7 @@ namespace Robust.Client.Graphics.Clyde
+ 
+             using var _ = _prof.Group("Viewport");
+ 
++            var perfVpSw = RStopwatch.StartNew();
+             RenderInRenderTarget(viewport.RenderTarget, () =>
+             {
+                 using var _ = DebugGroup($"Viewport: {viewport.Name}");
+@@ -705,32 +804,42 @@ namespace Robust.Client.Graphics.Clyde
+                 // Calculate world-space AABB for camera, to cull off-screen things.
+                 var worldBounds = CalcWorldBounds(viewport);
+                 var worldAABB = worldBounds.CalcBoundingBox();
++                double perfOverlaysMs = 0;
+ 
+                 if (eye.Position.MapId != MapId.Nullspace)
+                 {
++                    var perfLightsSw = RStopwatch.StartNew();
+                     using (DebugGroup("Lights"))
+                     using (_prof.Group("Lights"))
+                     {
+                         DrawLightsAndFov(viewport, worldBounds, worldAABB, eye);
+                     }
++                    _perfLastLightsMs = perfLightsSw.Elapsed.TotalMilliseconds;
+ 
++                    var perfOverlaysSw = RStopwatch.StartNew();
+                     using (_prof.Group("Overlays WSBW"))
+                     {
+                         RenderOverlays(viewport, OverlaySpace.WorldSpaceBelowWorld, worldAABB, worldBounds);
+                     }
++                    perfOverlaysMs = perfOverlaysSw.Elapsed.TotalMilliseconds;
++                    _perfLastOverlaysMs = perfOverlaysMs;
+ 
++                    var perfGridsSw = RStopwatch.StartNew();
+                     using (DebugGroup("Grids"))
+                     using (_prof.Group("Grids"))
+                     {
+                         _drawGrids(viewport, worldAABB, worldBounds, eye);
+                     }
++                    _perfLastGridsMs = perfGridsSw.Elapsed.TotalMilliseconds;
+ 
+                     // We will also render worldspace overlays here so we can do them under / above entities as necessary
++                    var perfEntitiesSw = RStopwatch.StartNew();
+                     using (DebugGroup("Entities"))
+                     using (_prof.Group("Entities"))
+                     {
+                         DrawEntities(viewport, worldBounds, worldAABB, eye);
+                     }
++                    _perfLastEntitiesMs = perfEntitiesSw.Elapsed.TotalMilliseconds;
+ 
+                     using (_prof.Group("Overlays WSBFOV"))
+                     {
+@@ -772,14 +881,18 @@ namespace Robust.Client.Graphics.Clyde
+ 
+                 if (eye.Position.MapId != MapId.Nullspace)
+                 {
++                    var perfOverlaysSw = RStopwatch.StartNew();
+                     using (_prof.Group("Overlays WS"))
+                     {
+                         RenderOverlays(viewport, OverlaySpace.WorldSpace, worldAABB, worldBounds);
+                     }
++                    _perfLastOverlaysMs = perfOverlaysMs + perfOverlaysSw.Elapsed.TotalMilliseconds;
+                 }
+ 
+                 _currentViewport = oldVp;
+             }, viewport.ClearColor);
++
++            _perfLastVpMs = perfVpSw.Elapsed.TotalMilliseconds;
+         }
+ 
+         private static Box2 GetAABB(IEye eye, Viewport viewport)
 diff --git a/Robust.Client/Graphics/Clyde/Clyde.LightRendering.cs b/Robust.Client/Graphics/Clyde/Clyde.LightRendering.cs
-index 73cadae80..493734ff9 100644
+index 73cadae80..b2443ad65 100644
 --- a/Robust.Client/Graphics/Clyde/Clyde.LightRendering.cs
 +++ b/Robust.Client/Graphics/Clyde/Clyde.LightRendering.cs
-@@ -218,9 +218,16 @@ namespace Robust.Client.Graphics.Clyde
+@@ -19,6 +19,7 @@ using Robust.Shared.Physics.Systems;
+ using Robust.Shared.Enums;
+ using Robust.Shared.Graphics;
+ using Robust.Shared.Utility;
++using Robust.Shared.Timing;
+ using TextureWrapMode = Robust.Shared.Graphics.TextureWrapMode;
+ 
+ namespace Robust.Client.Graphics.Clyde
+@@ -218,9 +219,16 @@ namespace Robust.Client.Graphics.Clyde
  
              ClydeHandle LoadShaderHandle(string path)
              {
@@ -1385,7 +1633,7 @@ index 73cadae80..493734ff9 100644
                  }
  
                  _clydeSawmill.Warning($"Can't load shader {path}\n");
-@@ -318,15 +325,30 @@ namespace Robust.Client.Graphics.Clyde
+@@ -318,15 +326,30 @@ namespace Robust.Client.Graphics.Clyde
              CheckGlError();
              if (_hasGLFloatFramebuffers)
              {
@@ -1419,17 +1667,88 @@ index 73cadae80..493734ff9 100644
              CheckGlError();
  
              BindVertexArray(_occlusionVao.Handle);
-@@ -377,7 +399,8 @@ namespace Robust.Client.Graphics.Clyde
+@@ -350,6 +373,19 @@ namespace Robust.Client.Graphics.Clyde
+             IsBlending = true;
+         }
  
++        // perf.log_interval breakdown of the lighting pass.
++        private double _lpAccumSeconds;
++        private long _lpFrames;
++        private double _lpQueryMs;
++        private double _lpOcclMs;
++        private double _lpFovMs;
++        private double _lpShadowMs;
++        private double _lpClearMs;
++        private double _lpBeforeOverlayMs;
++        private double _lpLightsMs;
++        private double _lpBlurMs;
++        private double _lpWallMs;
++
+         private void DrawLightsAndFov(Viewport viewport, Box2Rotated worldBounds, Box2 worldAABB, IEye eye)
+         {
+             if (!_lightManager.Enabled || !eye.DrawLight)
+@@ -370,14 +406,22 @@ namespace Robust.Client.Graphics.Clyde
+ 
+             int count;
+             Box2 expandedBounds;
++            var lpQuerySw = RStopwatch.StartNew();
+             using (_prof.Group("LightsToRender"))
+             {
+                 (count, expandedBounds) = GetLightsToRender(mapId, worldBounds, worldAABB);
+             }
+ 
++            var lpQueryMs = lpQuerySw.Elapsed.TotalMilliseconds;
++
++            var lpOcclSw = RStopwatch.StartNew();
              UpdateOcclusionGeometry(mapId, expandedBounds, eye.Position.Position);
++            var lpOcclMs = lpOcclSw.Elapsed.TotalMilliseconds;
  
 -            DrawFov(viewport, eye);
++            var lpFovSw = RStopwatch.StartNew();
 +            if (eye.DrawFov && _lightManager.DrawHardFov)
 +                DrawFov(viewport, eye);
++            var lpFovMs = lpFovSw.Elapsed.TotalMilliseconds;
  
              if (!_lightManager.DrawLighting)
              {
-@@ -451,10 +474,24 @@ namespace Robust.Client.Graphics.Clyde
+@@ -387,6 +431,7 @@ namespace Robust.Client.Graphics.Clyde
+                 return;
+             }
+ 
++            var lpShadowSw = RStopwatch.StartNew();
+             using (DebugGroup("Draw shadow depth"))
+             using (_prof.Group("Draw shadow depth"))
+             {
+@@ -414,6 +459,7 @@ namespace Robust.Client.Graphics.Clyde
+                 FinalizeDepthDraw();
+             }
+ 
++            var lpShadowMs = lpShadowSw.Elapsed.TotalMilliseconds;
+             IsStencilling = true;
+ 
+             var (lightW, lightH) = GetLightMapSize(viewport.Size);
+@@ -424,6 +470,7 @@ namespace Robust.Client.Graphics.Clyde
+             DebugTools.Assert(_currentBoundRenderTarget.TextureHandle.Equals(viewport.LightRenderTarget.Texture.TextureId));
+             CheckGlError();
+ 
++            var lpClearSw = RStopwatch.StartNew();
+             var clearEv = new GetClearColorEvent();
+             _entityManager.EventBus.RaiseEvent(EventSource.Local, ref clearEv);
+ 
+@@ -441,8 +488,12 @@ namespace Robust.Client.Graphics.Clyde
+             var oldScissor = _currentScissorState;
+             var state = PushRenderStateFull();
+ 
++            var lpClearMs = lpClearSw.Elapsed.TotalMilliseconds;
++
++            var lpBeforeSw = RStopwatch.StartNew();
+             RenderOverlays(viewport, OverlaySpace.BeforeLighting, worldAABB, worldBounds);
+             PopRenderStateFull(state);
++            var lpBeforeMs = lpBeforeSw.Elapsed.TotalMilliseconds;
+ 
+             DebugTools.Assert(oldScissor.Equals(_currentScissorState));
+             DebugTools.Assert(oldModel.Equals(_currentMatrixModel));
+@@ -451,10 +502,24 @@ namespace Robust.Client.Graphics.Clyde
              DebugTools.Assert(oldTarget.Equals(_currentRenderTarget));
              DebugTools.Assert(_currentBoundRenderTarget.TextureHandle.Equals(viewport.LightRenderTarget.Texture.TextureId));
  
@@ -1457,7 +1776,24 @@ index 73cadae80..493734ff9 100644
              lightShader.Use();
  
              SetupGlobalUniformsImmediate(lightShader, ShadowTexture);
-@@ -570,14 +607,17 @@ namespace Robust.Client.Graphics.Clyde
+@@ -478,6 +543,7 @@ namespace Robust.Client.Graphics.Clyde
+             var lastCurveFactor = float.NaN;
+             Texture? lastMask = null;
+ 
++            var lpLightsSw = RStopwatch.StartNew();
+             using (_prof.Group("Draw Lights"))
+             {
+                 for (var i = 0; i < count; i++)
+@@ -562,6 +628,8 @@ namespace Robust.Client.Graphics.Clyde
+                 }
+             }
+ 
++            var lpLightsMs = lpLightsSw.Elapsed.TotalMilliseconds;
++
+             ResetBlendFunc();
+             IsStencilling = false;
+ 
+@@ -570,14 +638,17 @@ namespace Robust.Client.Graphics.Clyde
              if (_cfg.GetCVar(CVars.LightBlur))
                  BlurRenderTarget(viewport, viewport.LightRenderTarget, viewport.LightBlurTarget, eye, 14f);
  
@@ -1481,7 +1817,54 @@ index 73cadae80..493734ff9 100644
              }
  
              BindRenderTargetFull(viewport.RenderTarget);
-@@ -698,35 +738,32 @@ namespace Robust.Client.Graphics.Clyde
+@@ -586,6 +657,46 @@ namespace Robust.Client.Graphics.Clyde
+ 
+             _lightingReady = true;
+             Array.Clear(_lightsToRenderList, 0, count);
++
++            AccumulateLightPerf(lpQueryMs, lpOcclMs, lpFovMs, lpShadowMs, lpClearMs, lpBeforeMs, lpLightsMs, count);
++        }
++
++        private void AccumulateLightPerf(
++            double queryMs, double occlMs, double fovMs, double shadowMs,
++            double clearMs, double beforeMs, double lightsMs, int lightCount)
++        {
++            var interval = _cfg.GetCVar(CVars.PerfLogInterval);
++            if (interval <= 0)
++                return;
++
++            _lpFrames++;
++            _lpQueryMs += queryMs;
++            _lpOcclMs += occlMs;
++            _lpFovMs += fovMs;
++            _lpShadowMs += shadowMs;
++            _lpClearMs += clearMs;
++            _lpBeforeOverlayMs += beforeMs;
++            _lpLightsMs += lightsMs;
++            _lpAccumSeconds += _gameTiming.FrameTime.TotalSeconds;
++            if (_lpAccumSeconds < interval)
++                return;
++
++            var frames = Math.Max(1, _lpFrames);
++            _clydeSawmill.Info(
++                $"light perf: lights={lightCount} query={_lpQueryMs / frames:F2}ms " +
++                $"occl={_lpOcclMs / frames:F2}ms fov={_lpFovMs / frames:F2}ms " +
++                $"shadow={_lpShadowMs / frames:F2}ms clear={_lpClearMs / frames:F2}ms " +
++                $"before={_lpBeforeOverlayMs / frames:F2}ms draw={_lpLightsMs / frames:F2}ms");
++
++            _lpFrames = 0;
++            _lpQueryMs = 0;
++            _lpOcclMs = 0;
++            _lpFovMs = 0;
++            _lpShadowMs = 0;
++            _lpClearMs = 0;
++            _lpBeforeOverlayMs = 0;
++            _lpLightsMs = 0;
++            _lpAccumSeconds = 0;
+         }
+ 
+         private static bool LightQuery(ref (
+@@ -698,35 +809,32 @@ namespace Robust.Client.Graphics.Clyde
  
              if (state.shadowCastingCount > _maxShadowcastingLights)
              {
@@ -1529,7 +1912,7 @@ index 73cadae80..493734ff9 100644
              _debugStats.TotalLights += state.count;
              _debugStats.ShadowLights += renderedShadowCastingCount;
  
-@@ -897,7 +934,10 @@ namespace Robust.Client.Graphics.Clyde
+@@ -897,7 +1005,10 @@ namespace Robust.Client.Graphics.Clyde
              CalcScreenMatrices(viewport.Size, out var proj, out var view);
              SetProjViewBuffer(proj, view);
  
@@ -1541,7 +1924,7 @@ index 73cadae80..493734ff9 100644
              shader.Use();
  
              SetupGlobalUniformsImmediate(shader, viewport.LightRenderTarget.Texture);
-@@ -958,7 +998,10 @@ namespace Robust.Client.Graphics.Clyde
+@@ -958,7 +1069,10 @@ namespace Robust.Client.Graphics.Clyde
              CheckGlError();
              IsBlending = false;
  
@@ -1553,7 +1936,7 @@ index 73cadae80..493734ff9 100644
              shader.Use();
  
              var tex = viewport.WallBleedIntermediateRenderTarget2.Texture;
-@@ -990,7 +1033,12 @@ namespace Robust.Client.Graphics.Clyde
+@@ -990,7 +1104,12 @@ namespace Robust.Client.Graphics.Clyde
  
              // Applies FOV to the final framebuffer.
  
@@ -1567,7 +1950,7 @@ index 73cadae80..493734ff9 100644
              fovShader.Use();
  
              SetupGlobalUniformsImmediate(fovShader, FovTexture);
-@@ -1013,7 +1061,10 @@ namespace Robust.Client.Graphics.Clyde
+@@ -1013,7 +1132,10 @@ namespace Robust.Client.Graphics.Clyde
          {
              // Applies FOV to the lighting framebuffer.
  
@@ -1579,7 +1962,7 @@ index 73cadae80..493734ff9 100644
              fovShader.Use();
  
              SetupGlobalUniformsImmediate(fovShader, FovTexture);
-@@ -1885,9 +1936,7 @@ namespace Robust.Client.Graphics.Clyde
+@@ -1885,9 +2007,7 @@ namespace Robust.Client.Graphics.Clyde
              viewport.WallMaskRenderTarget?.Dispose();
              viewport.WallBleedIntermediateRenderTarget1?.Dispose();
              viewport.WallBleedIntermediateRenderTarget2?.Dispose();
@@ -1590,7 +1973,7 @@ index 73cadae80..493734ff9 100644
              var lightMapSampleParameters = new TextureSampleParameters { Filter = true };
  
              viewport.WallMaskRenderTarget = CreateRenderTarget(viewport.Size, RenderTargetColorFormat.R8,
-@@ -1945,6 +1994,10 @@ namespace Robust.Client.Graphics.Clyde
+@@ -1945,6 +2065,10 @@ namespace Robust.Client.Graphics.Clyde
  
          private void MaxShadowcastingLightsChanged(int newValue)
          {
@@ -1601,7 +1984,7 @@ index 73cadae80..493734ff9 100644
              _maxShadowcastingLights = newValue;
              DebugTools.Assert(_maxLights >= _maxShadowcastingLights);
  
-@@ -1977,6 +2030,10 @@ namespace Robust.Client.Graphics.Clyde
+@@ -1977,6 +2101,10 @@ namespace Robust.Client.Graphics.Clyde
  
          private void MaxLightsChanged(int value)
          {
@@ -1828,11 +2211,18 @@ index 787b9e459..538aef43f 100644
          {
              return _windowing?.WindowGetX11Id(_mainWindow!) ?? null;
 diff --git a/Robust.Client/Graphics/Clyde/Clyde.cs b/Robust.Client/Graphics/Clyde/Clyde.cs
-index 7c870c3c9..709270013 100644
+index 7c870c3c9..1821c3051 100644
 --- a/Robust.Client/Graphics/Clyde/Clyde.cs
 +++ b/Robust.Client/Graphics/Clyde/Clyde.cs
-@@ -125,6 +125,9 @@ namespace Robust.Client.Graphics.Clyde
+@@ -123,8 +123,16 @@ namespace Robust.Client.Graphics.Clyde
+             _cfg.OnValueChanged(CVars.MaxLightCount, MaxLightsChanged, true);
+             _cfg.OnValueChanged(CVars.MaxOccluderCount, MaxOccludersChanged, true);
              _cfg.OnValueChanged(CVars.RenderTileEdges, RenderTileEdgesChanges, true);
++            _cfg.OnValueChanged(CVars.LightEnabled, b => _lightManager.Enabled = b, true);
++            _cfg.OnValueChanged(CVars.LightDrawLighting, b => _lightManager.DrawLighting = b, true);
++            _cfg.OnValueChanged(CVars.LightDrawShadows, b => _lightManager.DrawShadows = b, true);
++            _cfg.OnValueChanged(CVars.LightDrawHardFov, b => _lightManager.DrawHardFov = b, true);
++            _cfg.OnValueChanged(CVars.PerfLogInterval, v => _perfOverlayLogging = v > 0, true);
              // I can't be bothered to tear down and set these threads up in a cvar change handler.
  
 +            if (OperatingSystem.IsAndroid())
@@ -1841,7 +2231,7 @@ index 7c870c3c9..709270013 100644
              // Windows and Linux can be trusted to not explode with threaded windowing,
              // macOS cannot.
              if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux())
-@@ -301,7 +304,7 @@ namespace Robust.Client.Graphics.Clyde
+@@ -301,7 +309,7 @@ namespace Robust.Client.Graphics.Clyde
                  _windowing!.GetDescription());
  
              IsBlending = true;
@@ -3787,10 +4177,10 @@ index 18703ca0c..43496a381 100644
  
  /// <summary>
 diff --git a/Robust.Shared/CVars.cs b/Robust.Shared/CVars.cs
-index d46059412..09758f464 100644
+index d46059412..d0c2aa560 100644
 --- a/Robust.Shared/CVars.cs
 +++ b/Robust.Shared/CVars.cs
-@@ -992,38 +992,44 @@ namespace Robust.Shared
+@@ -992,42 +992,73 @@ namespace Robust.Shared
          /// Maximum number of lights that the client will draw.
          /// </summary>
          public static readonly CVarDef<int> MaxLightCount =
@@ -3841,7 +4231,36 @@ index d46059412..09758f464 100644
  
          /// <summary>
          /// Factor by which to blur the lighting framebuffer under <c>light.blur</c>.
-@@ -1204,7 +1210,7 @@ namespace Robust.Shared
+         /// </summary>
++        /// <summary>
++        ///     Toggle the whole lighting pass off. The world is drawn fully lit, which is a large
++        ///     frame time win on devices where the light buffer passes dominate.
++        /// </summary>
++        public static readonly CVarDef<bool> LightEnabled =
++            CVarDef.Create("light.enabled", true, CVar.CLIENTONLY | CVar.ARCHIVE);
++
++        /// <summary>
++        ///     Skip drawing the light buffer (flat lighting), keeping FOV handling.
++        /// </summary>
++        public static readonly CVarDef<bool> LightDrawLighting =
++            CVarDef.Create("light.draw_lighting", true, CVar.CLIENTONLY | CVar.ARCHIVE);
++
++        /// <summary>
++        ///     Toggle shadow casting from lights.
++        /// </summary>
++        public static readonly CVarDef<bool> LightDrawShadows =
++            CVarDef.Create("light.draw_shadows", true, CVar.CLIENTONLY | CVar.ARCHIVE);
++
++        /// <summary>
++        ///     Toggle hard field-of-view rendering in the light buffer.
++        /// </summary>
++        public static readonly CVarDef<bool> LightDrawHardFov =
++            CVarDef.Create("light.draw_hard_fov", true, CVar.CLIENTONLY | CVar.ARCHIVE);
++
+         public static readonly CVarDef<float> LightBlurFactor =
+             CVarDef.Create("light.blur_factor", 0.001f, CVar.CLIENTONLY | CVar.ARCHIVE);
+ 
+@@ -1204,7 +1235,7 @@ namespace Robust.Shared
          /// UI scale for all UI controls. If zero, this value is automatically calculated from the OS.
          /// </summary>
          public static readonly CVarDef<float> DisplayUIScale =
@@ -3850,7 +4269,7 @@ index d46059412..09758f464 100644
  
          // Clyde related enums are in Clyde.Constants.cs.
  
-@@ -1357,6 +1363,42 @@ namespace Robust.Shared
+@@ -1357,6 +1388,42 @@ namespace Robust.Shared
          public static readonly CVarDef<bool> DisplayWin32Experience =
              CVarDef.Create("display.win32_experience", false, CVar.CLIENTONLY);
  
@@ -3893,6 +4312,20 @@ index d46059412..09758f464 100644
          /// <summary>
          /// The window icon set to use. Overriden by <c>GameControllerOptions</c> on startup.
          /// </summary>
+@@ -1912,6 +1979,13 @@ namespace Robust.Shared
+         /// </summary>
+         public static readonly CVarDef<bool> ProfEnabled = CVarDef.Create("prof.enabled", false);
+ 
++        /// <summary>
++        ///     If greater than zero, logs a main loop timing breakdown (tick/update/render) every this many seconds.
++        ///     Useful to find out what a slow device is actually spending its frame time on.
++        /// </summary>
++        public static readonly CVarDef<float> PerfLogInterval =
++            CVarDef.Create("perf.log_interval", 0f, CVar.CLIENT | CVar.SERVER | CVar.ARCHIVE);
++
+         /// <summary>
+         /// Enables the Tracy profiling system. Tracing will stay enabled for the entire runtime of the program even if
+         /// you turn this cvar off.
 diff --git a/Robust.Shared/Configuration/ConfigurationManager.cs b/Robust.Shared/Configuration/ConfigurationManager.cs
 index 860fb0a22..02ee5988e 100644
 --- a/Robust.Shared/Configuration/ConfigurationManager.cs
@@ -7305,6 +7738,136 @@ index 5f013985a..a18286805 100644
              deps.Register<IVerticesSimplifier, RamerDouglasPeuckerSimplifier>();
              deps.Register<IParallelManager, ParallelManager>();
              deps.Register<IParallelManagerInternal, ParallelManager>();
+diff --git a/Robust.Shared/Timing/GameLoop.cs b/Robust.Shared/Timing/GameLoop.cs
+index b25383b97..cc27c58fe 100644
+--- a/Robust.Shared/Timing/GameLoop.cs
++++ b/Robust.Shared/Timing/GameLoop.cs
+@@ -112,6 +112,16 @@ namespace Robust.Shared.Timing
+ 
+         private readonly PrecisionSleep _precisionSleep;
+ 
++        // Frame time breakdown logging (perf.log_interval).
++        private readonly float _perfLogInterval;
++        private double _perfLogAccumSeconds;
++        private long _perfLogFrames;
++        private double _perfLogTickMs;
++        private double _perfLogUpdateMs;
++        private double _perfLogRenderMs;
++        private int _perfLogGc0;
++        private int _lastGc0;
++
+ #if EXCEPTION_TOLERANCE
+         private int _tickExceptions;
+ 
+@@ -131,6 +141,7 @@ namespace Robust.Shared.Timing
+             _sawmill = sawmill;
+ 
+             _precisionSleep = options.Precise ? PrecisionSleep.Create() : new PrecisionSleepUniversal();
++            _perfLogInterval = options.PerfLogInterval;
+         }
+ 
+         /// <summary>
+@@ -205,6 +216,9 @@ namespace Robust.Shared.Timing
+                 _timing.InSimulation = true;
+                 var tickPeriod = _timing.CalcAdjustedTickPeriod();
+ 
++                var perfUpdateMs = 0d;
++                var perfRenderMs = 0d;
++                var perfTickSw = RStopwatch.StartNew();
+                 using (_prof.Group("Ticks"))
+                 {
+                     var countTicksRan = 0;
+@@ -280,6 +294,8 @@ namespace Robust.Shared.Timing
+                     _prof.WriteValue("Tick count", ProfData.Int32(countTicksRan));
+                 }
+ 
++                var perfTickMs = perfTickSw.Elapsed.TotalMilliseconds;
++
+                 // if not paused, save how close to the next tick we are so interpolation works
+                 if (!_timing.Paused)
+                     _timing.TickRemainder = accumulator / _timing.TimeScale;
+@@ -295,7 +311,9 @@ namespace Robust.Shared.Timing
+                 {
+                     using var _ = _prof.Group("Update");
+ 
++                    var perfUpdateSw = RStopwatch.StartNew();
+                     Update?.Invoke(this, realFrameEvent);
++                    perfUpdateMs = perfUpdateSw.Elapsed.TotalMilliseconds;
+                 }
+ #if EXCEPTION_TOLERANCE
+                 catch (Exception exp)
+@@ -312,7 +330,9 @@ namespace Robust.Shared.Timing
+                 {
+                     using (_prof.Frame("Render"))
+                     {
++                        var perfRenderSw = RStopwatch.StartNew();
+                         Render?.Invoke(this, realFrameEvent);
++                        perfRenderMs = perfRenderSw.Elapsed.TotalMilliseconds;
+                     }
+                 }
+ #if EXCEPTION_TOLERANCE
+@@ -377,15 +397,60 @@ namespace Robust.Shared.Timing
+                 }
+ 
+                 GameLoopEventSource.Log.SleepStop();
++
++                AccumulatePerfStats(perfTickMs, perfUpdateMs, perfRenderMs);
+             }
+         }
++
++        /// <summary>
++        ///     Collects the per-frame phase timings and logs a summary once per <c>perf.log_interval</c> seconds.
++        /// </summary>
++        private void AccumulatePerfStats(double tickMs, double updateMs, double renderMs)
++        {
++            if (_perfLogInterval <= 0)
++                return;
++
++            _perfLogFrames++;
++            _perfLogTickMs += tickMs;
++            _perfLogUpdateMs += updateMs;
++            _perfLogRenderMs += renderMs;
++            _perfLogGc0 += GC.CollectionCount(0) - _lastGc0;
++            _lastGc0 = GC.CollectionCount(0);
++            _perfLogAccumSeconds += _timing.RealFrameTime.TotalSeconds;
++
++            if (_perfLogAccumSeconds < _perfLogInterval)
++                return;
++
++            var frames = Math.Max(1, _perfLogFrames);
++            var fps = frames / _perfLogAccumSeconds;
++            _sawmill.Info(
++                $"perf: fps={fps:F1} frames={_perfLogFrames} " +
++                $"tick={_perfLogTickMs / frames:F2}ms update={_perfLogUpdateMs / frames:F2}ms " +
++                $"render={_perfLogRenderMs / frames:F2}ms gc0={_perfLogGc0} " +
++                $"heap={GC.GetTotalMemory(false) / (1024 * 1024)}MB tickrate={_timing.TickRate}");
++
++            _perfLogAccumSeconds = 0;
++            _perfLogFrames = 0;
++            _perfLogTickMs = 0;
++            _perfLogUpdateMs = 0;
++            _perfLogRenderMs = 0;
++            _perfLogGc0 = 0;
++        }
+     }
+ 
+     internal sealed record GameLoopOptions(bool Precise)
+     {
++        /// <summary>
++        ///     Seconds between main loop timing log lines. Zero disables the log.
++        /// </summary>
++        public float PerfLogInterval { get; init; }
++
+         public static GameLoopOptions FromCVars(IConfigurationManager cfg)
+         {
+-            return new GameLoopOptions(cfg.GetCVar(CVars.SysPreciseSleep));
++            return new GameLoopOptions(cfg.GetCVar(CVars.SysPreciseSleep))
++            {
++                PerfLogInterval = cfg.GetCVar(CVars.PerfLogInterval),
++            };
+         }
+     }
+ 
 diff --git a/Robust.Shared/Timing/PrecisionSleep.cs b/Robust.Shared/Timing/PrecisionSleep.cs
 index 328e021cd..2091ef99f 100644
 --- a/Robust.Shared/Timing/PrecisionSleep.cs

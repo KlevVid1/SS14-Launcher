@@ -44,7 +44,15 @@ https://github.com/SolomonNumb1/space-station-14-mobile (local clone: `mobile-re
   `ANDROID_WALKTHROUGH.md`).
 - Touch: SDL touch mouse events stay disabled; `UserInterfaceManager.TouchFinger` drives the mouse
   itself (move + left button) for everything the mobile HUD did not claim. Default in-game UI scale
-  is `2.0` (`display.uiScale`) on Android.
+  is `1.5` (`display.uiScale`) on Android, slider range 0.75-2.5.
+- Performance (2026-12-11, measured with `perf.log_interval`): the client is CPU bound. Frame is
+  ~33 ms render (lights 13 ms incl. Roof 6.5 + SunShadow 5.5, entities 6 ms, rest of UI 7 ms) plus
+  ~14 ms tick. Resolution barely matters. Launcher exposes sun shadows, roof overlay, camera zoom
+  (`viewport.display_scale`) and a frame-timing log; GС heap limit is 512m on 2.8 GB devices because
+  the phone swaps otherwise. Details in `ANDROID_WALKTHROUGH.md`.
+- Server console: `server-local/start-console.sh` starts the LAN server with a FIFO console, e.g.
+  `echo "power_restore" > server-local/console.fifo`. `power_restore` (admin, Debug flag) charges all
+  batteries and switches every APC breaker back on - used to light up Saltern's station.
 - `scripts/build-android-{resources,client-assemblies}.py` adapted to repo-root layout. `scripts/build-native-libs.sh` copied as-is (still assumes ref layout; see walkthrough).
 - Native libs in `Content.Android/lib/arm64-v8a/`: `libSDL3.so`, `libfreetype{,6}.so`, `libopenal.so`, `libopenal_hook.so`, `libzstd.so`, `libsodium.so` (all arm64, Android 21). SDL3/FreeType/OpenAL were built by the previous agent; **zstd + sodium finished in this session** (sources/build dirs under `mobile-reference/native-build/`).
 - Clean ACZ assemblies staged in `.clean-acz-bin/` (from `bin/Content.Client/`, built before patches).

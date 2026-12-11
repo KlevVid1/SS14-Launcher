@@ -1920,6 +1920,230 @@ index 0000000000..aeb119b7a0
 +        }
 +    }
 +}
+diff --git a/Content.Client/Light/EntitySystems/PlanetLightSystem.cs b/Content.Client/Light/EntitySystems/PlanetLightSystem.cs
+index 2535ed134b..0b030861b7 100644
+--- a/Content.Client/Light/EntitySystems/PlanetLightSystem.cs
++++ b/Content.Client/Light/EntitySystems/PlanetLightSystem.cs
+@@ -45,11 +45,37 @@ public override void Initialize()
+         }, true);
+ 
+         _overlayMan.AddOverlay(new BeforeLightTargetOverlay());
+-        _overlayMan.AddOverlay(new RoofOverlay(EntityManager));
+         _overlayMan.AddOverlay(new TileEmissionOverlay(EntityManager));
+         _overlayMan.AddOverlay(new LightBlurOverlay());
+-        _overlayMan.AddOverlay(new SunShadowOverlay());
+         _overlayMan.AddOverlay(new AfterLightTargetOverlay());
++
++        // Roof and sun shadows are the two most expensive overlays on weak GPUs, so they can be
++        // turned off from the launcher (sun shadows are purely cosmetic).
++        Subs.CVar(_cfgManager, CCVars.LightRoofOverlay, val =>
++        {
++            if (val)
++            {
++                if (!_overlayMan.HasOverlay(typeof(RoofOverlay)))
++                    _overlayMan.AddOverlay(new RoofOverlay(EntityManager));
++            }
++            else
++            {
++                _overlayMan.RemoveOverlay<RoofOverlay>();
++            }
++        }, true);
++
++        Subs.CVar(_cfgManager, CCVars.LightSunShadows, val =>
++        {
++            if (val)
++            {
++                if (!_overlayMan.HasOverlay(typeof(SunShadowOverlay)))
++                    _overlayMan.AddOverlay(new SunShadowOverlay());
++            }
++            else
++            {
++                _overlayMan.RemoveOverlay<SunShadowOverlay>();
++            }
++        }, true);
+     }
+ 
+     public override void Shutdown()
+diff --git a/Content.Client/Light/RoofOverlay.cs b/Content.Client/Light/RoofOverlay.cs
+index c27a4cbf18..7f1fa2977d 100644
+--- a/Content.Client/Light/RoofOverlay.cs
++++ b/Content.Client/Light/RoofOverlay.cs
+@@ -42,6 +42,20 @@ public RoofOverlay(IEntityManager entManager)
+         ZIndex = ContentZIndex;
+     }
+ 
++    private bool HasRoofEntities(EntityUid gridUid)
++    {
++        var query = _entManager.EntityQueryEnumerator<IsRoofComponent, TransformComponent>();
++        while (query.MoveNext(out _, out var roofComp, out var xform))
++        {
++            if (xform.GridUid != gridUid || !roofComp.Enabled)
++                continue;
++
++            return true;
++        }
++
++        return false;
++    }
++
+     protected override void Draw(in OverlayDrawArgs args)
+     {
+         if (args.Viewport.Eye == null || !_entManager.HasComponent<MapLightComponent>(args.MapUid))
+@@ -61,74 +75,129 @@ protected override void Draw(in OverlayDrawArgs args)
+         var lightScale = viewport.LightRenderTarget.Size / (Vector2) viewport.Size;
+         var scale = viewport.RenderScale / (Vector2.One / lightScale);
+ 
++        // Both roof kinds are drawn into the same render target in a single pass: every
++        // RenderInRenderTarget call costs a full target switch, which is expensive on phone GPUs.
+         worldHandle.RenderInRenderTarget(target,
+             () =>
+             {
+                 var invMatrix = target.GetWorldToLocalMatrix(eye, scale);
+ 
+-                for (var i = 0; i < _grids.Count; i++)
++                // Implicit roofs: the whole grid is roofed with a single color.
++                foreach (var grid in _grids)
+                 {
+-                    var grid = _grids[i];
+-
+                     if (!_entManager.TryGetComponent(grid.Owner, out ImplicitRoofComponent? roof))
+                         continue;
+ 
+                     var gridMatrix = _xformSystem.GetWorldMatrix(grid.Owner);
+-                    var matty = Matrix3x2.Multiply(gridMatrix, invMatrix);
+-
+-                    worldHandle.SetTransform(matty);
++                    worldHandle.SetTransform(Matrix3x2.Multiply(gridMatrix, invMatrix));
+ 
+-                    var tileEnumerator = _mapSystem.GetTilesIntersecting(grid.Owner, grid, bounds);
+                     var color = roof.Color;
++                    var tileEnumerator = _mapSystem.GetTilesIntersecting(grid.Owner, grid, bounds);
++
++                    var runStart = 0;
++                    var runEnd = 0;
++                    var runY = 0;
++                    var inRun = false;
+ 
+                     while (tileEnumerator.MoveNext(out var tileRef))
+                     {
+                         if (_turf.IsSpace(tileRef))
++                        {
++                            FlushRun();
++                            continue;
++                        }
++
++                        var indices = tileRef.GridIndices;
++                        if (inRun && indices.Y == runY && indices.X == runEnd + 1)
++                        {
++                            runEnd = indices.X;
+                             continue;
++                        }
+ 
+-                        var local = _lookup.GetLocalBounds(tileRef, grid.Comp.TileSize);
+-                        worldHandle.DrawRect(local, color);
++                        FlushRun();
++                        runStart = indices.X;
++                        runEnd = indices.X;
++                        runY = indices.Y;
++                        inRun = true;
+                     }
+ 
+-                    // Don't need it for the next stage.
+-                    _grids.RemoveAt(i);
+-                    i--;
+-                }
+-            }, null);
++                    FlushRun();
+ 
+-        worldHandle.RenderInRenderTarget(target,
+-            () =>
+-            {
+-                var invMatrix = target.GetWorldToLocalMatrix(eye, scale);
++                    void FlushRun()
++                    {
++                        if (!inRun)
++                            return;
++
++                        inRun = false;
++                        var t = grid.Comp.TileSize;
++                        worldHandle.DrawRect(new Box2(runStart * t, runY * t, (runEnd + 1) * t, (runY + 1) * t), color);
++                    }
++                }
+ 
++                // Explicit roofs: per-tile bitmask, plus the rare roof entities on top of it.
+                 foreach (var grid in _grids)
+                 {
+                     if (!_entManager.TryGetComponent(grid.Owner, out RoofComponent? roof))
+                         continue;
+ 
+-                    var gridMatrix = _xformSystem.GetWorldMatrix(grid.Owner);
+-                    var matty = Matrix3x2.Multiply(gridMatrix, invMatrix);
++                    // Roof entities are rare: most roofs come from the grid bitmask. Checking for
++                    // them once per grid avoids an entity lookup for every visible tile.
++                    if (!HasRoofEntities(grid.Owner))
++                        continue;
+ 
+-                    worldHandle.SetTransform(matty);
++                    var gridMatrix = _xformSystem.GetWorldMatrix(grid.Owner);
++                    worldHandle.SetTransform(Matrix3x2.Multiply(gridMatrix, invMatrix));
+ 
+                     var tileEnumerator = _mapSystem.GetTilesIntersecting(grid.Owner, grid, bounds);
+                     var roofEnt = (grid.Owner, grid.Comp, roof);
+ 
+-                    // Due to stencilling we essentially draw on unrooved tiles
++                    // Due to stencilling we essentially draw on unrooved tiles.
++                    var runStart = 0;
++                    var runEnd = 0;
++                    var runY = 0;
++                    var runColor = Color.Transparent;
++                    var inRun = false;
++
+                     while (tileEnumerator.MoveNext(out var tileRef))
+                     {
+                         if (_turf.IsSpace(tileRef))
++                        {
++                            FlushRun();
+                             continue;
++                        }
+ 
+                         var color = _roof.GetColor(roofEnt, tileRef.GridIndices);
+-
+                         if (color == null)
+                         {
++                            FlushRun();
++                            continue;
++                        }
++
++                        var indices = tileRef.GridIndices;
++                        if (inRun && indices.Y == runY && indices.X == runEnd + 1 && color.Value == runColor)
++                        {
++                            runEnd = indices.X;
+                             continue;
+                         }
+ 
+-                        var local = _lookup.GetLocalBounds(tileRef, grid.Comp.TileSize);
+-                        worldHandle.DrawRect(local, color.Value);
++                        FlushRun();
++                        runStart = indices.X;
++                        runEnd = indices.X;
++                        runY = indices.Y;
++                        runColor = color.Value;
++                        inRun = true;
++                    }
++
++                    FlushRun();
++
++                    void FlushRun()
++                    {
++                        if (!inRun)
++                            return;
++
++                        inRun = false;
++                        var t = grid.Comp.TileSize;
++                        worldHandle.DrawRect(new Box2(runStart * t, runY * t, (runEnd + 1) * t, (runY + 1) * t), runColor);
+                     }
+                 }
+             }, null);
 diff --git a/Content.Client/Lobby/LobbyState.cs b/Content.Client/Lobby/LobbyState.cs
 index b5373e0622..7c8f1790c5 100644
 --- a/Content.Client/Lobby/LobbyState.cs
@@ -2723,6 +2947,237 @@ index 3651b0d893..f08f0d695e 100644
          return DragMode.None;
      }
  
+diff --git a/Content.Client/Viewport/ScalingViewport.cs b/Content.Client/Viewport/ScalingViewport.cs
+index 23498ead99..ccc64e8322 100644
+--- a/Content.Client/Viewport/ScalingViewport.cs
++++ b/Content.Client/Viewport/ScalingViewport.cs
+@@ -33,6 +33,11 @@ public sealed partial class ScalingViewport : Control, IViewportControl
+         // Internal viewport creation is deferred.
+         private IClydeViewport? _viewport;
+         private IEye? _eye;
++
++        /// <summary>
++        ///     Wrapper that applies <see cref="CCVars.ViewportDisplayScale"/> to the eye we render with.
++        /// </summary>
++        private readonly ZoomScaledEye _zoomEye = new();
+         private Vector2i _viewportSize;
+         private int _curRenderScale;
+         private ScalingViewportStretchMode _stretchMode = ScalingViewportStretchMode.Bilinear;
+@@ -57,9 +62,10 @@ public IEye? Eye
+             set
+             {
+                 _eye = value;
++                _zoomEye.Inner = value ?? default!;
+ 
+                 if (_viewport != null)
+-                    _viewport.Eye = value;
++                    _viewport.Eye = value == null ? null : _zoomEye;
+             }
+         }
+ 
+@@ -133,6 +139,13 @@ public ScalingViewport()
+             RectClipContent = true;
+ 
+             _cfg.OnValueChanged(CCVars.ViewportSharpnessStrength, OnSharpnessStrengthChanged, true);
++            _cfg.OnValueChanged(CCVars.ViewportDisplayScale, OnDisplayScaleChanged, true);
++        }
++
++        private void OnDisplayScaleChanged(float value)
++        {
++            var scale = Math.Clamp(value, 0.5f, 3f);
++            _zoomEye.Factor = new Vector2(scale, scale);
+         }
+ 
+         private void OnSharpnessStrengthChanged(int value)
+@@ -292,7 +305,7 @@ private void RegenerateViewport()
+ 
+             _viewport.RenderScale = new Vector2(renderScale, renderScale);
+ 
+-            _viewport.Eye = _eye;
++            _viewport.Eye = _eye == null ? null : _zoomEye;
+         }
+ 
+         protected override void Resized()
+diff --git a/Content.Client/Viewport/ZoomScaledEye.cs b/Content.Client/Viewport/ZoomScaledEye.cs
+new file mode 100644
+index 0000000000..938f743fb6
+--- /dev/null
++++ b/Content.Client/Viewport/ZoomScaledEye.cs
+@@ -0,0 +1,75 @@
++using System.Numerics;
++using Robust.Shared.Graphics;
++using Robust.Shared.Map;
++using Robust.Shared.Maths;
++
++namespace Content.Client.Viewport;
++
++/// <summary>
++///     Wraps an eye and multiplies its view scale by a factor.
++///     Used to make the camera show less of the world on small screens: every visible tile
++///     is a sprite that has to be submitted on the CPU, so zooming in is the single biggest
++///     frame time win on low-end phones (which have a very wide viewport in metres).
++/// </summary>
++public sealed class ZoomScaledEye : IEye
++{
++    public IEye Inner { get; set; } = default!;
++
++    /// <summary>
++    ///     Extra view scale. Values above one zoom the camera in, below one zoom out.
++    /// </summary>
++    public Vector2 Factor { get; set; } = Vector2.One;
++
++    public bool DrawFov
++    {
++        get => Inner.DrawFov;
++        set => Inner.DrawFov = value;
++    }
++
++    public bool DrawLight
++    {
++        get => Inner.DrawLight;
++        set => Inner.DrawLight = value;
++    }
++
++    public MapCoordinates Position => Inner.Position;
++
++    public Vector2 Offset
++    {
++        get => Inner.Offset;
++        set => Inner.Offset = value;
++    }
++
++    public Angle Rotation
++    {
++        get => Inner.Rotation;
++        set => Inner.Rotation = value;
++    }
++
++    public Vector2 Zoom
++    {
++        get => Inner.Zoom / Factor;
++        set => Inner.Zoom = value * Factor;
++    }
++
++    public Vector2 Scale
++    {
++        get => Inner.Scale * Factor;
++        set => Inner.Scale = value / Factor;
++    }
++
++    public void GetViewMatrix(out Matrix3x2 viewMatrix, Vector2 renderScale)
++    {
++        Inner.GetViewMatrix(out viewMatrix, renderScale * Factor);
++    }
++
++    public void GetViewMatrixInv(out Matrix3x2 viewMatrixInv, Vector2 renderScale)
++    {
++        Inner.GetViewMatrixInv(out viewMatrixInv, renderScale * Factor);
++    }
++
++    public void GetViewMatrixNoOffset(out Matrix3x2 viewMatrix, Vector2 renderScale)
++    {
++        Inner.GetViewMatrixNoOffset(out viewMatrix, renderScale * Factor);
++    }
++}
+diff --git a/Content.Server/Power/Commands/RestorePowerCommand.cs b/Content.Server/Power/Commands/RestorePowerCommand.cs
+new file mode 100644
+index 0000000000..ea2c09ae14
+--- /dev/null
++++ b/Content.Server/Power/Commands/RestorePowerCommand.cs
+@@ -0,0 +1,53 @@
++using Content.Server.Administration;
++using Content.Server.Power.Components;
++using Content.Server.Power.EntitySystems;
++using Content.Shared.Administration;
++using Content.Shared.Power;
++using Content.Shared.Power.Components;
++using Content.Shared.Power.EntitySystems;
++using Robust.Shared.Console;
++
++namespace Content.Server.Power.Commands;
++
++/// <summary>
++///     Charges every battery on the station and switches every APC breaker back on.
++///     Handy for LAN test servers and for sandbox rounds that start without power.
++/// </summary>
++[AdminCommand(AdminFlags.Debug)]
++public sealed partial class RestorePowerCommand : LocalizedEntityCommands
++{
++    [Dependency] private ApcSystem _apc = default!;
++    [Dependency] private SharedBatterySystem _battery = default!;
++
++    public override string Command => "power_restore";
++
++    public override void Execute(IConsoleShell shell, string argStr, string[] args)
++    {
++        var apcCount = 0;
++        var apcQuery = EntityManager.EntityQueryEnumerator<ApcComponent, PowerNetworkBatteryComponent>();
++        while (apcQuery.MoveNext(out var uid, out var apc, out var netBattery))
++        {
++            if (!apc.MainBreakerEnabled)
++                _apc.ApcToggleBreaker(uid, apc, netBattery);
++
++            apc.TripFlag = false;
++            apc.TripStartTime = null;
++            apc.NeedStateUpdate = true;
++
++            if (EntityManager.TryGetComponent<BatteryComponent>(uid, out var apcBattery))
++                _battery.SetCharge((uid, apcBattery), apcBattery.MaxCharge);
++
++            apcCount++;
++        }
++
++        var batteryCount = 0;
++        var batteryQuery = EntityManager.EntityQueryEnumerator<BatteryComponent>();
++        while (batteryQuery.MoveNext(out var uid, out var battery))
++        {
++            _battery.SetCharge((uid, battery), battery.MaxCharge);
++            batteryCount++;
++        }
++
++        shell.WriteLine($"power_restore: {apcCount} APCs switched on, {batteryCount} batteries charged.");
++    }
++}
+diff --git a/Content.Shared/CCVar/CCVars.Lighting.cs b/Content.Shared/CCVar/CCVars.Lighting.cs
+index 1dd65cbcc0..f1881af98b 100644
+--- a/Content.Shared/CCVar/CCVars.Lighting.cs
++++ b/Content.Shared/CCVar/CCVars.Lighting.cs
+@@ -35,4 +35,18 @@ public sealed partial class CCVars
+     /// </summary>
+     public static readonly CVarDef<float> AmbientOcclusionDistance =
+         CVarDef.Create("light.ambient_occlusion_distance", 4f, CVar.CLIENTONLY);
++
++    /// <summary>
++    /// Draws the roof/ceiling overlay. This is what keeps roofed rooms dark and hides their
++    /// contents, so disabling it is a gameplay decision, not just a visual one.
++    /// </summary>
++    public static readonly CVarDef<bool> LightRoofOverlay =
++        CVarDef.Create("light.roof_overlay", true, CVar.CLIENTONLY | CVar.ARCHIVE);
++
++    /// <summary>
++    /// Draws sun shadows cast across the station. Purely cosmetic and one of the most expensive
++    /// overlays on low-end phones.
++    /// </summary>
++    public static readonly CVarDef<bool> LightSunShadows =
++        CVarDef.Create("light.sun_shadows", true, CVar.CLIENTONLY | CVar.ARCHIVE);
+ }
+diff --git a/Content.Shared/CCVar/CCVars.Viewport.cs b/Content.Shared/CCVar/CCVars.Viewport.cs
+index f8fd328fa2..c6e6fdf3a1 100644
+--- a/Content.Shared/CCVar/CCVars.Viewport.cs
++++ b/Content.Shared/CCVar/CCVars.Viewport.cs
+@@ -36,4 +36,12 @@ public sealed partial class CCVars
+ 
+     public static readonly CVarDef<int> ViewportSharpnessStrength =
+         CVarDef.Create("viewport.sharpness_strength", 0, CVar.CLIENTONLY | CVar.ARCHIVE);
++
++    /// <summary>
++    ///     Extra camera zoom applied by the main viewport. Above 1 zooms in and shows fewer tiles,
++    ///     which is the cheapest way to get frame rate back on phones: every visible tile is a
++    ///     sprite that has to be submitted on the CPU.
++    /// </summary>
++    public static readonly CVarDef<float> ViewportDisplayScale =
++        CVarDef.Create("viewport.display_scale", 1f, CVar.CLIENTONLY | CVar.ARCHIVE);
+ }
 diff --git a/Content.Shared/Chat/SharedChatSystem.cs b/Content.Shared/Chat/SharedChatSystem.cs
 index 0d7cd8d100..bbbd88c106 100644
 --- a/Content.Shared/Chat/SharedChatSystem.cs

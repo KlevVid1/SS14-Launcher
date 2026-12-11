@@ -23,3 +23,4 @@ native-build/
 # Local dev server data
 dev-server-data/
 server.log
+dev-server/console.fifo

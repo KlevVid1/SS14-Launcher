@@ -454,12 +454,17 @@ public static class MobileControlsLayoutCodec
 
             var ed = prefs.Edit();
             if (ed == null) return;
-            if (tomlLayout != null) ed.PutString("mobile_layout", tomlLayout);
+            // An empty layout means the client started without our CVars (default HUD). Never let
+            // that wipe a customised layout, otherwise the on-screen buttons "reset" on their own.
+            if (!string.IsNullOrEmpty(tomlLayout)) ed.PutString("mobile_layout", tomlLayout);
             if (tomlScale.HasValue) ed.PutFloat("mobile_scale", Math.Clamp(tomlScale.Value, 0.6f, 2.8f));
             if (tomlOpacity.HasValue) ed.PutFloat("mobile_opacity", Math.Clamp(tomlOpacity.Value, 0.2f, 1.0f));
             if (tomlStick.HasValue) ed.PutFloat("mobile_stick_scale", Math.Clamp(tomlStick.Value, 0.5f, 2.0f));
             if (tomlFloatingStick.HasValue) ed.PutBoolean("mobile_floating_stick", tomlFloatingStick.Value);
-            if (tomlUiScale.HasValue) ed.PutFloat("gui_scale", Math.Clamp(tomlUiScale.Value, 0.5f, 2.0f));
+            // 1.0 is the client default: it means the game ran without our CVars, not that the
+            // user picked 100% in game.
+            if (tomlUiScale.HasValue && !(tomlUiScale.Value > 0.99f && tomlUiScale.Value < 1.01f))
+                ed.PutFloat("gui_scale", Math.Clamp(tomlUiScale.Value, 0.5f, 2.5f));
             ed.PutLong("mobile_last_launcher_edit_ticks", cfgTicks);
             ed.Apply();
         }
