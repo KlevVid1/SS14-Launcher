@@ -15,16 +15,30 @@ namespace Content.Android;
 /// <remarks>
 ///     A downloaded engine package contains only <c>Robust.*</c> assemblies, and those are loaded
 ///     into a separate <see cref="System.Runtime.Loader.AssemblyLoadContext"/>, so the patched
-///     assemblies inside the APK are not used. This rewriter applies the touch fix to
-///     <c>Robust.Client.dll</c> before it is loaded: <c>UserInterfaceManager.TouchFinger</c> is
-///     replaced with a call into <see cref="EngineTouchBridge"/>, which does the actual work with
-///     reflection so it stays compatible with different engine versions.
+///     assemblies inside the APK are not used. This rewriter applies the fixes before the engine is
+///     loaded:
+///     <list type="bullet">
+///         <item><c>Robust.Client</c>: <c>UserInterfaceManager.TouchFinger</c> calls
+///             <see cref="EngineTouchBridge"/> (touch feeds the game UI and world).</item>
+///         <item><c>Robust.Shared</c>: <c>Eye.GetViewMatrix*</c> multiply the render scale by
+///             <see cref="EngineZoomBridge"/>.Factor (camera zoom, fewer visible tiles).</item>
+///     </list>
 ///
-///     Everything is fail-safe: if the target method or its API is missing, the original engine
-///     directory is returned and the game runs with stock behaviour.
+///     Everything is fail-safe: if a target method or its API is missing, that particular patch is
+///     skipped; if nothing could be applied, the original engine directory is returned and the game
+///     runs with stock behaviour.
 /// </remarks>
 public static class EnginePatcher
 {
+    /// <summary>
+    ///     Bump when the injected code changes so cached patched engines are rebuilt.
+    /// </summary>
+    public const string PatchVersion = "2";
+
+    private const string ClientAssembly = "Robust.Client.dll";
+    private const string SharedAssembly = "Robust.Shared.dll";
+    private const string MarkerFile = ".engine-patch";
+
     /// <summary>
     ///     Cecil needs to resolve every referenced assembly while writing. Some references live in
     ///     the APK (e.g. OpenToolkit.Graphics from OpenTK) and have no file next to the engine, so
@@ -70,7 +84,7 @@ public static class EnginePatcher
         /// <summary>
         ///     Cecil resolves enum types when it writes default parameter values. Assemblies that only
         ///     exist inside the APK (OpenTK's OpenGL bindings, framework assemblies, ...) have no file
-        ///     next to the engine, so pre-fill the stubs with the referenced type names as enums.
+        ///     next to the engine, so pre-fill the stubs with the referenced type names.
         /// </summary>
         public void PrepareStubs(ModuleDefinition module)
         {
@@ -164,14 +178,6 @@ public static class EnginePatcher
     }
 
     /// <summary>
-    ///     Bump when the injected code changes so cached patched engines are rebuilt.
-    /// </summary>
-    public const string PatchVersion = "1";
-
-    private const string ClientAssembly = "Robust.Client.dll";
-    private const string MarkerFile = ".engine-patch";
-
-    /// <summary>
     ///     Returns a directory containing the patched engine, or <paramref name="engineDirectory"/>
     ///     when patching is not possible.
     /// </summary>
@@ -180,10 +186,10 @@ public static class EnginePatcher
         try
         {
             var trimmed = engineDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            var source = Path.Combine(trimmed, ClientAssembly);
-            if (!File.Exists(source))
+            if (!File.Exists(Path.Combine(trimmed, ClientAssembly)) &&
+                !File.Exists(Path.Combine(trimmed, SharedAssembly)))
             {
-                log?.Invoke($"[EnginePatcher] {ClientAssembly} not found in {trimmed}");
+                log?.Invoke($"[EnginePatcher] no engine assemblies found in {trimmed}");
                 return engineDirectory;
             }
 
@@ -209,44 +215,43 @@ public static class EnginePatcher
             foreach (var file in Directory.EnumerateFiles(trimmed))
             {
                 var name = Path.GetFileName(file);
-                if (string.Equals(name, ClientAssembly, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(name, ClientAssembly, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, SharedAssembly, StringComparison.OrdinalIgnoreCase))
                     continue;
 
                 File.Copy(file, Path.Combine(patchedDir, name), overwrite: true);
             }
 
             var hostAssembly = typeof(EngineTouchBridge).Assembly.GetName();
-            var target = Path.Combine(patchedDir, ClientAssembly);
+            var applied = new List<string>();
 
-            var resolver = new TolerantResolver(trimmed, AppContext.BaseDirectory);
+            PatchAssembly(
+                Path.Combine(trimmed, ClientAssembly),
+                Path.Combine(patchedDir, ClientAssembly),
+                hostAssembly,
+                PatchClientModule,
+                "touch",
+                applied,
+                log);
 
-            using (var module = ModuleDefinition.ReadModule(source, new ReaderParameters
-                   {
-                       ReadingMode = ReadingMode.Deferred,
-                       AssemblyResolver = resolver,
-                   }))
+            PatchAssembly(
+                Path.Combine(trimmed, SharedAssembly),
+                Path.Combine(patchedDir, SharedAssembly),
+                hostAssembly,
+                PatchSharedModule,
+                "zoom",
+                applied,
+                log);
+
+            if (applied.Count == 0)
             {
-                resolver.PrepareStubs(module);
-
-                if (!PatchTouchFinger(module, hostAssembly, log))
-                {
-                    log?.Invoke("[EnginePatcher] touch patch not applicable, using stock engine");
-                    CleanUp(patchedDir);
-                    return engineDirectory;
-                }
-
-                module.Write(target);
-            }
-
-            if (!Verify(target, hostAssembly.Name ?? "Content.Android", log))
-            {
-                log?.Invoke("[EnginePatcher] patched assembly failed verification, using stock engine");
+                log?.Invoke("[EnginePatcher] nothing could be patched, using stock engine");
                 CleanUp(patchedDir);
                 return engineDirectory;
             }
 
-            File.WriteAllText(marker, $"{PatchVersion} {hostAssembly.FullName}");
-            log?.Invoke($"[EnginePatcher] patched engine ready at {patchedDir}");
+            File.WriteAllText(marker, $"{PatchVersion} {hostAssembly.FullName} {string.Join(",", applied)}");
+            log?.Invoke($"[EnginePatcher] patched engine ready at {patchedDir} ({string.Join(", ", applied)})");
             return patchedDir;
         }
         catch (Exception e)
@@ -256,18 +261,62 @@ public static class EnginePatcher
         }
     }
 
-    private static void CleanUp(string dir)
+    private static void PatchAssembly(
+        string source,
+        string target,
+        AssemblyName host,
+        Func<ModuleDefinition, AssemblyName, Action<string>?, bool> patch,
+        string label,
+        List<string> applied,
+        Action<string>? log)
     {
+        if (!File.Exists(source))
+        {
+            log?.Invoke($"[EnginePatcher] {Path.GetFileName(source)} is missing");
+            return;
+        }
+
+        var resolver = new TolerantResolver(Path.GetDirectoryName(source), AppContext.BaseDirectory);
+
         try
         {
-            if (Directory.Exists(dir))
-                Directory.Delete(dir, true);
+            using var module = ModuleDefinition.ReadModule(source, new ReaderParameters
+            {
+                ReadingMode = ReadingMode.Deferred,
+                AssemblyResolver = resolver,
+            });
+
+            resolver.PrepareStubs(module);
+
+            if (!patch(module, host, log))
+            {
+                File.Copy(source, target, overwrite: true);
+                return;
+            }
+
+            module.Write(target);
         }
-        catch
+        catch (Exception e)
         {
-            // ignored - a leftover directory is harmless, the marker file keeps it from being used
+            log?.Invoke($"[EnginePatcher] {Path.GetFileName(source)} patch failed: {e.Message}");
+            File.Copy(source, target, overwrite: true);
+            return;
         }
+        finally
+        {
+            resolver.Dispose();
+        }
+
+        if (Verify(target, host.Name ?? "Content.Android", label, log))
+            applied.Add(label);
+        else
+            File.Copy(source, target, overwrite: true);
     }
+
+    #region Robust.Client: touch
+
+    private static bool PatchClientModule(ModuleDefinition module, AssemblyName host, Action<string>? log)
+        => PatchTouchFinger(module, host, log);
 
     private static bool PatchTouchFinger(ModuleDefinition module, AssemblyName host, Action<string>? log)
     {
@@ -304,23 +353,9 @@ public static class EnginePatcher
             return false;
         }
 
-        // Already patched by an earlier run?
-        foreach (var reference in module.AssemblyReferences)
-        {
-            if (reference.Name == host.Name)
-            {
-                log?.Invoke("[EnginePatcher] engine is already patched");
-                return true;
-            }
-        }
-
-        var hostReference = new AssemblyNameReference(host.Name!, host.Version ?? new Version(1, 0, 0, 0));
-        module.AssemblyReferences.Add(hostReference);
-
-        var bridgeType = new TypeReference("Content.Android", nameof(EngineTouchBridge), module, hostReference);
-        var bridgeMethod = new MethodReference("Handle", module.TypeSystem.Void, bridgeType) { HasThis = false };
-        bridgeMethod.Parameters.Add(new ParameterDefinition("uiManager", Mono.Cecil.ParameterAttributes.None, module.TypeSystem.Object));
-        bridgeMethod.Parameters.Add(new ParameterDefinition("finger", Mono.Cecil.ParameterAttributes.None, module.TypeSystem.Object));
+        var bridgeMethod = CreateBridgeMethod(module, host, nameof(EngineTouchBridge), "Handle", 2);
+        if (bridgeMethod == null)
+            return false;
 
         var body = touchFinger.Body;
         body.Instructions.Clear();
@@ -339,7 +374,110 @@ public static class EnginePatcher
         return true;
     }
 
-    private static bool Verify(string path, string hostAssemblyName, Action<string>? log)
+    #endregion
+
+    #region Robust.Shared: camera zoom
+
+    private static bool PatchSharedModule(ModuleDefinition module, AssemblyName host, Action<string>? log)
+        => PatchEyeZoom(module, host, log);
+
+    private static bool PatchEyeZoom(ModuleDefinition module, AssemblyName host, Action<string>? log)
+    {
+        var eye = module.GetType("Robust.Shared.Graphics.Eye");
+        if (eye == null)
+        {
+            log?.Invoke("[EnginePatcher] Robust.Shared.Graphics.Eye not found");
+            return false;
+        }
+
+        var bridgeMethod = CreateBridgeMethod(module, host, nameof(EngineZoomBridge), "Scale", 1);
+        if (bridgeMethod == null)
+            return false;
+
+        var patched = 0;
+
+        foreach (var name in new[] { "GetViewMatrix", "GetViewMatrixInv", "GetViewMatrixNoOffset" })
+        {
+            var method = eye.Methods.FirstOrDefault(m =>
+                m.Name == name &&
+                m.HasBody &&
+                m.Parameters.Count == 2 &&
+                m.Parameters[0].ParameterType.FullName == "System.Numerics.Matrix3x2&" &&
+                m.Parameters[1].ParameterType.FullName == "System.Numerics.Vector2");
+
+            if (method == null)
+            {
+                log?.Invoke($"[EnginePatcher] Eye.{name}(out Matrix3x2, Vector2) not found");
+                continue;
+            }
+
+            var il = method.Body.GetILProcessor();
+            var first = method.Body.Instructions[0];
+
+            // renderScale *= EngineZoomBridge.Factor before the original math runs.
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_2));
+            il.InsertBefore(first, il.Create(OpCodes.Call, bridgeMethod));
+            il.InsertBefore(first, il.Create(OpCodes.Starg, method.Parameters[1]));
+
+            method.Body.MaxStackSize = Math.Max(method.Body.MaxStackSize, 2);
+            patched++;
+        }
+
+        if (patched == 0)
+            return false;
+
+        log?.Invoke($"[EnginePatcher] patched {patched} Eye view matrix methods");
+        return patched == 3;
+    }
+
+    #endregion
+
+    private static MethodReference? CreateBridgeMethod(
+        ModuleDefinition module,
+        AssemblyName host,
+        string typeName,
+        string methodName,
+        int parameters)
+    {
+        var hostReference = module.AssemblyReferences.FirstOrDefault(r => r.Name == host.Name);
+        if (hostReference == null)
+        {
+            hostReference = new AssemblyNameReference(host.Name!, host.Version ?? new Version(1, 0, 0, 0));
+            module.AssemblyReferences.Add(hostReference);
+        }
+
+        var type = new TypeReference("Content.Android", typeName, module, hostReference);
+
+        if (parameters == 1)
+        {
+            // Vector2 Scale(Vector2)
+            var vector = new TypeReference("System.Numerics", "Vector2", module, module.TypeSystem.CoreLibrary);
+            var method = new MethodReference(methodName, vector, type) { HasThis = false };
+            method.Parameters.Add(new ParameterDefinition("renderScale", Mono.Cecil.ParameterAttributes.None, vector));
+            return method;
+        }
+
+        // void Handle(object, object)
+        var bridge = new MethodReference(methodName, module.TypeSystem.Void, type) { HasThis = false };
+        bridge.Parameters.Add(new ParameterDefinition("uiManager", Mono.Cecil.ParameterAttributes.None, module.TypeSystem.Object));
+        bridge.Parameters.Add(new ParameterDefinition("finger", Mono.Cecil.ParameterAttributes.None, module.TypeSystem.Object));
+        return bridge;
+    }
+
+    private static void CleanUp(string dir)
+    {
+        try
+        {
+            if (Directory.Exists(dir))
+                Directory.Delete(dir, true);
+        }
+        catch
+        {
+            // ignored - a leftover directory is harmless, the marker file keeps it from being used
+        }
+    }
+
+    private static bool Verify(string path, string hostAssemblyName, string label, Action<string>? log)
     {
         try
         {
@@ -349,15 +487,44 @@ public static class EnginePatcher
             {
                 ReadingMode = ReadingMode.Deferred,
                 AssemblyResolver = resolver,
-                InMemory = true,
             });
-            var method = module.GetType("Robust.Client.UserInterface.UserInterfaceManager")?
+
+            if (label == "zoom")
+            {
+                var eye = module.GetType("Robust.Shared.Graphics.Eye");
+                if (eye == null)
+                    return false;
+
+                foreach (var name in new[] { "GetViewMatrix", "GetViewMatrixInv", "GetViewMatrixNoOffset" })
+                {
+                    var method = eye.Methods.FirstOrDefault(m => m.Name == name && m.HasBody);
+                    if (method == null)
+                        return false;
+
+                    var patched = method.Body.Instructions.Any(i =>
+                        i.OpCode == OpCodes.Call &&
+                        i.Operand is MethodReference reference &&
+                        reference.DeclaringType.Name == nameof(EngineZoomBridge) &&
+                        reference.Name == "Scale");
+
+                    if (!patched)
+                    {
+                        log?.Invoke($"[EnginePatcher] verification: Eye.{name} is not patched");
+                        return false;
+                    }
+                }
+
+                log?.Invoke("[EnginePatcher] verification ok (zoom)");
+                return true;
+            }
+
+            var touch = module.GetType("Robust.Client.UserInterface.UserInterfaceManager")?
                 .Methods.FirstOrDefault(m => m.Name == "TouchFinger");
 
-            if (method?.HasBody != true)
+            if (touch?.HasBody != true)
                 return false;
 
-            var callsBridge = method.Body.Instructions.Any(i =>
+            var callsBridge = touch.Body.Instructions.Any(i =>
                 i.OpCode == OpCodes.Call &&
                 i.Operand is MethodReference reference &&
                 reference.DeclaringType.Name == nameof(EngineTouchBridge) &&
@@ -366,11 +533,11 @@ public static class EnginePatcher
 
             if (!callsBridge)
             {
-                log?.Invoke("[EnginePatcher] verification: bridge call is missing");
+                log?.Invoke("[EnginePatcher] verification: touch bridge call is missing");
                 return false;
             }
 
-            log?.Invoke("[EnginePatcher] verification ok");
+            log?.Invoke("[EnginePatcher] verification ok (touch)");
             return true;
         }
         catch (Exception e)

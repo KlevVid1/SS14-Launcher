@@ -160,12 +160,26 @@ not used - without help, touch input would be broken there (only the HUD buttons
 3. The result is verified by re-reading the patched assembly (the bridge call must be present) and
    the directory is cached with a marker file, so the patch runs once per engine version.
 
-Compatibility: the injected IL is minimal and the bridge probes the engine's members at runtime, so
+The same pass also applies the **camera zoom** to downloaded engines, where none of our content-side
+cvars exist:
+
+- `Robust.Shared.Graphics.Eye.GetViewMatrix`, `GetViewMatrixInv` and `GetViewMatrixNoOffset` get three
+  instructions prepended: `renderScale *= EngineZoomBridge.Factor`. The culling bounds and the
+  screen<->world conversions use the same matrices, so input stays accurate.
+- The factor travels through the `SS14_ZOOM` environment variable (set by `MainActivity` from the
+  launcher's camera zoom setting); a foreign assembly has none of our cvars and env is the simplest
+  channel that does not require touching its configuration system.
+
+Compatibility: the injected IL is minimal and the bridges probe the engine's members at runtime, so
 it adapts to different versions (verified against 266.0.0 - where the pointer lives in
 `Clyde._currentHoveredWindow.LastMousePos` and is moved through `Clyde.SendMouseMove` - and against
 298.0.0, which has `IClydeInternal.SetSyntheticMousePosition` and a 9 parameter `KeyEventArgs`
-constructor). If anything does not match, the patcher returns the original engine directory and the
-game runs unpatched instead of crashing.
+constructor). If anything does not match, that patch is skipped; if nothing can be applied the
+patcher returns the original engine directory and the game runs unpatched instead of crashing.
+
+Patches are verified by re-reading the written assembly: the touch call must exist, and all three eye
+methods must call the zoom bridge. A full body-by-body diff of the patched engine against the
+original shows changes in exactly those methods and nothing else.
 
 Cecil cannot resolve assemblies that only exist inside the APK (OpenTK's OpenGL bindings, framework
 assemblies), so `EnginePatcher` pre-creates stub types for every referenced external type. Without
@@ -174,6 +188,21 @@ that, writing the module fails on default parameter values of enum type.
 What this does **not** patch: content-side work (roof tile merging, camera zoom, the extra lighting
 cvars). Those live in `Content.Client`/`Content.Shared`, and for a foreign version they come from the
 server's `client.zip`, so they only apply when the APK's own content is used (LAN / matching version).
+
+## Build times (8 cores, warm NuGet cache)
+
+Use `scripts/build-android.sh`. It verifies the toolchain paths (the surrounding shell may have a stale
+`ANDROID_HOME`), parallelises MSBuild (`-m:$(nproc)`), skips restore on request and picks the profile:
+
+| Command | Time | APK |
+| --- | --- | --- |
+| `scripts/build-android.sh --fast` (nothing changed) | ~11 s | 283 MB |
+| `scripts/build-android.sh --fast` (after a source edit) | ~86 s | 283 MB |
+| `scripts/build-android.sh` (release, native AOT) | ~5 min 50 s | 374 MB |
+
+Native AOT is the whole difference: it costs ~4.5 minutes and ~90 MB of APK, and only affects runtime
+speed, so iteration builds skip it with `--fast`. `-j N` overrides the parallelism, `--install` runs
+`adb install -r` afterwards.
 
 ## Known traps
 

@@ -57,8 +57,13 @@ export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.3.11579264
 export JAVA_HOME=/path/to/jdk21
 
 cd game
-dotnet build Content.Android/Content.Android.csproj -c Release -p:AndroidPackageFormats=apk
+./scripts/build-android.sh            # release build with native AOT (~6 min)
+./scripts/build-android.sh --fast     # iteration build without AOT (~90 s after an edit)
 ```
+
+`build-android.sh` validates the toolchain paths (a stale `ANDROID_HOME` in the environment is
+ignored) and runs MSBuild with `-m:$(nproc)`; `-j N` overrides the parallelism and `--install` runs
+`adb install -r` afterwards.
 
 The APK lands in `game/Content.Android/bin/Release/net10.0-android/`.
 Native libraries in `Content.Android/lib/arm64-v8a/` are prebuilt; to rebuild them run

@@ -833,6 +833,15 @@ namespace Content.Android
                         }
                     }
                 }
+
+                // A downloaded (foreign) engine has none of our cvars, so the camera zoom is handed
+                // to it through the environment and applied by the patched Eye matrices.
+                if (LaunchCVars.TryGetValue("viewport.display_scale", out var zoomValue) &&
+                    !string.IsNullOrWhiteSpace(zoomValue))
+                {
+                    System.Environment.SetEnvironmentVariable("SS14_ZOOM", zoomValue);
+                    global::Android.Util.Log.Info("SS14Launch", $"[Main] Engine zoom: {zoomValue}");
+                }
             }
             catch (Exception ex)
             {
