@@ -142,6 +142,39 @@ Implemented optimizations (no visual change):
 - `ZoomScaledEye` (`viewport.display_scale`) applies a camera zoom without touching the networked
   eye component, so it works on any server.
 
+## Engine patcher (downloaded engine versions)
+
+The launcher can download stock engine builds for servers that run a different engine version
+(SolomonNumb1's `android-engines` release). Those packages contain only `Robust.*` assemblies and
+they are loaded into a separate `AssemblyLoadContext`, so the patched assemblies inside the APK are
+not used - without help, touch input would be broken there (only the HUD buttons would work).
+
+`Content.Android/EnginePatcher.cs` fixes that on the fly, on device:
+
+1. `EnginePatcher.TryPatch(engineDir)` copies the engine directory to `<dir>-p1` and rewrites
+   `Robust.Client.dll` with Mono.Cecil: the body of `UserInterfaceManager.TouchFinger` becomes a
+   single call into `Content.Android.EngineTouchBridge.Handle(this, args)`.
+2. `EngineTouchBridge` (in the APK, default load context) does the real work with reflection:
+   the HUD still gets touches first (`MobileOverlay.HandleTouch` returns "claimed"), everything else
+   moves the pointer and presses/releases the left mouse button.
+3. The result is verified by re-reading the patched assembly (the bridge call must be present) and
+   the directory is cached with a marker file, so the patch runs once per engine version.
+
+Compatibility: the injected IL is minimal and the bridge probes the engine's members at runtime, so
+it adapts to different versions (verified against 266.0.0 - where the pointer lives in
+`Clyde._currentHoveredWindow.LastMousePos` and is moved through `Clyde.SendMouseMove` - and against
+298.0.0, which has `IClydeInternal.SetSyntheticMousePosition` and a 9 parameter `KeyEventArgs`
+constructor). If anything does not match, the patcher returns the original engine directory and the
+game runs unpatched instead of crashing.
+
+Cecil cannot resolve assemblies that only exist inside the APK (OpenTK's OpenGL bindings, framework
+assemblies), so `EnginePatcher` pre-creates stub types for every referenced external type. Without
+that, writing the module fails on default parameter values of enum type.
+
+What this does **not** patch: content-side work (roof tile merging, camera zoom, the extra lighting
+cvars). Those live in `Content.Client`/`Content.Shared`, and for a foreign version they come from the
+server's `client.zip`, so they only apply when the APK's own content is used (LAN / matching version).
+
 ## Known traps
 
 - `/mnt/B/java21` is actually OpenJDK 17. It built the simple APK; if the full build demands JDK 21 features, install a real JDK 21 under `/mnt/B`.

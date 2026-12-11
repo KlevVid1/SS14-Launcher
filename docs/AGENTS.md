@@ -50,6 +50,11 @@ https://github.com/SolomonNumb1/space-station-14-mobile (local clone: `mobile-re
   ~14 ms tick. Resolution barely matters. Launcher exposes sun shadows, roof overlay, camera zoom
   (`viewport.display_scale`) and a frame-timing log; GС heap limit is 512m on 2.8 GB devices because
   the phone swaps otherwise. Details in `ANDROID_WALKTHROUGH.md`.
+- Downloaded engine versions (foreign servers): `EnginePatcher` rewrites `Robust.Client.dll` on device
+  with Mono.Cecil so `UserInterfaceManager.TouchFinger` calls `EngineTouchBridge` (reflection-based,
+  version tolerant). Cached as `<engine dir>-p1`; falls back to the stock engine if anything is
+  missing. Content-side patches (roof/zoom/light cvars) cannot be applied that way - they come from
+  the server's `client.zip` on foreign versions. See `ANDROID_WALKTHROUGH.md`.
 - Server console: `server-local/start-console.sh` starts the LAN server with a FIFO console, e.g.
   `echo "power_restore" > server-local/console.fifo`. `power_restore` (admin, Debug flag) charges all
   batteries and switches every APC breaker back on - used to light up Saltern's station.

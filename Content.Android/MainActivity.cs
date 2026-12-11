@@ -722,6 +722,11 @@ namespace Content.Android
             var engineDir = EnsureEngineInstalled(filesDir, engineVersion, forkId, forceFallback);
             if (engineDir != null)
             {
+                // Downloaded engines are stock builds: apply the Android fixes to them on the fly,
+                // otherwise touch input (and the other patches) only work on the bundled engine.
+                engineDir = EnginePatcher.TryPatch(engineDir,
+                    message => global::Android.Util.Log.Info("SS14Launch", message));
+
                 if (!File.Exists(Path.Combine(engineDir, "resources.zip")))
                     throw new InvalidOperationException($"Engine resources are missing for version '{engineVersion}'.");
 
