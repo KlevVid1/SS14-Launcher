@@ -19,3 +19,7 @@ native-build/
 
 # Notes and logs
 *.log
+
+# Local dev server data
+dev-server-data/
+server.log

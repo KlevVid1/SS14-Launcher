@@ -66,6 +66,24 @@ Native libraries in `Content.Android/lib/arm64-v8a/` are prebuilt; to rebuild th
 
 Install with `adb install -r <apk>` (package id `io.spacestation14.android`).
 
+## Local test server (LAN)
+
+`dev-server/` starts a development server the phone can join over Wi-Fi:
+
+```bash
+cd game
+dotnet build Content.Server/Content.Server.csproj -c Release   # must keep OutputType=Exe
+cd ..
+./dev-server/run.sh            # prints http://<lan-ip>:1212/info
+```
+
+In the launcher use **Direct Connect** with `ss14://<lan-ip>:1212` (or add it as a favorite).
+For private LAN addresses with a matching engine version the launcher skips the content download
+and mounts the resources bundled in the APK, because development servers do not host ACZ content.
+
+The commands `--cvar build.download_url=...` and `build.manifest_url=...` make `/info` respond
+immediately (otherwise Robust synthesizes an ACZ manifest for several seconds).
+
 ## Patches
 
 - `patches/ss14-client.patch` — SS14 client changes (mobile-safe defaults, launcher support,
@@ -80,14 +98,17 @@ These are pinned to:
 - RobustToolbox `df4fc30b8f2e6bbf6b3ad5bc01c97f4767db5da7`
 - Lidgren.Network `4a111ba2e392bc0adcf2b724999c40cbbaae4662`
 
-## Credits
+## Contributors
 
+- **KlevVid** — project owner: PC-parity launcher UI, account login, game-folder picker,
+  touch/UI fixes, testing.
 - **SolomonNumb1** and **Ixee24** — initial Android port, native builds, multi-engine support,
   touch controls and crash reporter.
-- **KlevVid** — project owner, PC-parity launcher UI, account login, game-folder picker, testing.
-- **OpenCode (AI agent)** — co-author of this iteration: launcher shell and tab pages, login/2FA
-  gate, game-folder import, manifest/permission and foreground-service fixes, build and device
-  verification.
+- **DeepSeek V4.1 Flash (OpenCode)** — AI contributor: launcher shell and tab pages, login/2FA
+  gate, game-folder import (nested folders and archives), touch-to-mouse input, LAN dev-server
+  support, manifest/permission and foreground-service fixes, build and device verification.
+
+Every commit produced with this contributor carries a matching `Co-authored-by` trailer.
 
 ## License
 

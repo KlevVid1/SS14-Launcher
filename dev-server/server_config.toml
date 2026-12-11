@@ -1,0 +1,25 @@
+# Local LAN development server used for testing the Android client.
+# Start with: ./dev-server/run.sh  (see README)
+[game]
+hostname = "KlevVid LAN Test"
+desc = "Local Android client test server."
+lobbyenabled = false
+map = "Saltern"
+map_rotation = false
+role_timers = false
+soft_max_players = 8
+
+[net]
+port = 1212
+upnp = false
+tickrate = 30
+
+[ic]
+random_characters = true
+ssd_sleep_time = 3600
+
+[database]
+engine = "sqlite"
+
+[admin]
+see_own_notes = true
