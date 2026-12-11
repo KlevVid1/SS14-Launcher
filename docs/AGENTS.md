@@ -26,12 +26,19 @@ https://github.com/SolomonNumb1/space-station-14-mobile (local clone: `mobile-re
   Home/Servers/News/Options, login gate (`LauncherActivity.PcLogin.cs`), tab pages
   (`LauncherActivity.PcShell.cs`), game-folder picker/import (`LauncherActivity.GameFolder.cs`,
   `Launcher/Storage/GameFolderStorage.cs`).
+- Game folder accepts a whole install: deep scan (depth 4) for `Resources/manifest.yml` or
+  resources.zip/client.zip/content.zip/`*resource*|*client*|*content*|*ss14*.zip`; archives with
+  `Resources/` inside are extracted, plain resource packs are mounted as zip. Also "Choose .zip"
+  via ACTION_OPEN_DOCUMENT. Imported content is mounted with `--mount-zip` / `--mount-dir` and
+  skips ACZ downloads when "Use local game files" is on.
 - `Content.Android/AndroidManifest.xml` is the one that wins (not `Properties/`); it must keep
   FOREGROUND_SERVICE* permissions or downloads/sandbox break.
 - Sandbox uses `StartService` (not `StartForegroundService`) from the visible launcher; low-RAM
   (<6 GB) shows a warning + confirmation. Redmi 9 has 2.8 GB — do not expect a playable local server.
-- Device-tested 2026-12-11: launcher, login/guest, tabs, hub, news, options, game-folder flow,
-  direct connect, /info + ACZ download start. Full download + live round NOT completed.
+- Device-tested 2026-12-11: launcher, login/guest, tabs, hub, news, options, game-folder flow (nested
+  folder + zip import), direct connect, /info + ACZ download start, **game client reaches the main
+  menu with touch controls** (offline sandbox path). Full server download + live round not completed;
+  local server restarts on this 2.8 GB device.
 - `scripts/build-android-{resources,client-assemblies}.py` adapted to repo-root layout. `scripts/build-native-libs.sh` copied as-is (still assumes ref layout; see walkthrough).
 - Native libs in `Content.Android/lib/arm64-v8a/`: `libSDL3.so`, `libfreetype{,6}.so`, `libopenal.so`, `libopenal_hook.so`, `libzstd.so`, `libsodium.so` (all arm64, Android 21). SDL3/FreeType/OpenAL were built by the previous agent; **zstd + sodium finished in this session** (sources/build dirs under `mobile-reference/native-build/`).
 - Clean ACZ assemblies staged in `.clean-acz-bin/` (from `bin/Content.Client/`, built before patches).

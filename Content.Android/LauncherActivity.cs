@@ -3055,6 +3055,12 @@ public sealed partial class LauncherActivity : Activity
             return;
         }
 
+        if (requestCode == RequestCodePickGameArchive && resultCode == Result.Ok && data?.Data != null)
+        {
+            HandleGameArchivePicked(data);
+            return;
+        }
+
         if (requestCode != RequestCodePickServerFolder || resultCode != Result.Ok || data?.Data == null)
             return;
 

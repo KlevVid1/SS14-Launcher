@@ -143,11 +143,11 @@
     <string name="launcher_game_folder_not_set">not selected</string>
     <string name="launcher_game_folder_ready">content imported</string>
     <string name="launcher_game_folder_unknown">Game folder</string>
-    <string name="launcher_game_folder_desc">Point at a folder that contains the game files: either resources.zip or a Resources/ folder with manifest.yml. Files are imported into app storage once and can then be used instead of downloads.</string>
+    <string name="launcher_game_folder_desc">Point at a game folder (a whole Steam install is fine) or pick resources.zip / client.zip directly. The launcher finds Resources/manifest.yml, imports the content into app storage and can then use it instead of downloads.</string>
     <string name="launcher_game_folder_title">Game folder</string>
     <string name="launcher_game_folder_choose">Choose folder</string>
     <string name="launcher_game_folder_skip">Not now</string>
-    <string name="launcher_game_folder_intro">If you already have the game files on your phone (for example the Steam playtest folder copied to storage), pick the folder here and the launcher will reuse its resources instead of downloading them. You can do this later in Options.</string>
+    <string name="launcher_game_folder_intro">If you already have the game files on your phone, pick the folder (or the .zip) here. The launcher looks for Resources/manifest.yml or resources.zip inside, imports it once and reuses it instead of downloading content. You can do this later in Options.</string>
     <string name="launcher_game_folder_scanning">Scanning folder…</string>
     <string name="launcher_game_folder_found_zip" formatted="false">Found {0}. Import it into app storage?</string>
     <string name="launcher_game_folder_found_dir" formatted="false">Found {0}. Import it into app storage?</string>
@@ -165,4 +165,5 @@
     <string name="launcher_sandbox_low_ram_warning" formatted="false">Warning: this device has {0} GB of RAM. Running a local server and the game at the same time will likely crash or be unusably slow. Prefer connecting to a server.</string>
     <string name="launcher_sandbox_low_ram_title">Not recommended</string>
     <string name="launcher_sandbox_low_ram_confirm" formatted="false">Only {0} GB of RAM detected. Local server + game on one device will very likely run out of memory. Start anyway?</string>
+    <string name="launcher_game_folder_choose_zip">Choose .zip</string>
 </resources>

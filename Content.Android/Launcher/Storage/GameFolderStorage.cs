@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System;
 using System.IO;
 using Android.Content;
@@ -151,6 +152,44 @@ public static class GameFolderStorage
     private static bool HasChild(Context context, global::Android.Net.Uri treeUri, string parentDocId, string name) =>
         FindChild(context, treeUri, parentDocId, name, out _) != null;
 
+    private static List<(string Name, string DocId)> ListFiles(
+        Context context, global::Android.Net.Uri treeUri, string parentDocId)
+    {
+        var result = new List<(string, string)>();
+        var childrenUri = DocumentsContract.BuildChildDocumentsUriUsingTree(treeUri, parentDocId);
+        if (childrenUri == null || context.ContentResolver == null)
+            return result;
+
+        string[] projection =
+        [
+            DocumentsContract.Document.ColumnDocumentId,
+            DocumentsContract.Document.ColumnDisplayName,
+            DocumentsContract.Document.ColumnMimeType
+        ];
+
+        using var cursor = context.ContentResolver.Query(childrenUri, projection, null, null, null);
+        if (cursor == null)
+            return result;
+
+        var idCol = cursor.GetColumnIndex(DocumentsContract.Document.ColumnDocumentId);
+        var nameCol = cursor.GetColumnIndex(DocumentsContract.Document.ColumnDisplayName);
+        var mimeCol = cursor.GetColumnIndex(DocumentsContract.Document.ColumnMimeType);
+
+        while (cursor.MoveToNext())
+        {
+            var mime = mimeCol >= 0 ? cursor.GetString(mimeCol) : null;
+            if (string.Equals(mime, DocumentsContract.Document.MimeTypeDir, StringComparison.Ordinal))
+                continue;
+
+            var id = idCol >= 0 ? cursor.GetString(idCol) : null;
+            var name = nameCol >= 0 ? cursor.GetString(nameCol) : null;
+            if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(name))
+                result.Add((name, id));
+        }
+
+        return result;
+    }
+
     private static List<(string Name, string DocId)> ListDirectories(
         Context context, global::Android.Net.Uri treeUri, string parentDocId)
     {
@@ -189,53 +228,91 @@ public static class GameFolderStorage
         return result;
     }
 
-    public static ScanResult Scan(Context context, global::Android.Net.Uri treeUri)
+    private static readonly string[] ArchiveNames = ["resources.zip", "client.zip", "content.zip"];
+
+    // Scans the picked tree (and nested folders, e.g. a whole Steam install) for
+    // usable content: Resources/manifest.yml, resources.zip or a client/content zip.
+    public static ScanResult Scan(Context context, global::Android.Net.Uri treeUri, int maxDepth = 4)
     {
         var rootDocId = DocumentsContract.GetTreeDocumentId(treeUri);
         if (string.IsNullOrEmpty(rootDocId))
             return ScanResult.Empty;
 
-        // 1) resources.zip directly in the picked folder.
-        if (FindChild(context, treeUri, rootDocId, ZipFileName, out _) is { } zipId)
-            return new ScanResult(ContentKind.Zip, zipId, ZipFileName);
+        var queue = new Queue<(string DocId, string Path, int Depth)>();
+        queue.Enqueue((rootDocId, string.Empty, 0));
 
-        // 2) Resources/ with manifest.yml directly in the picked folder.
-        if (FindChild(context, treeUri, rootDocId, ResourcesDirName, out var resMime) is { } resId &&
-            string.Equals(resMime, DocumentsContract.Document.MimeTypeDir, StringComparison.Ordinal) &&
-            HasChild(context, treeUri, resId, ManifestFileName))
+        while (queue.Count > 0)
         {
-            return new ScanResult(ContentKind.Directory, resId, ResourcesDirName);
-        }
+            var (docId, path, depth) = queue.Dequeue();
 
-        // 3) One level down (e.g. the game subfolder inside a Steam install).
-        foreach (var (name, docId) in ListDirectories(context, treeUri, rootDocId))
-        {
-            if (FindChild(context, treeUri, docId, ZipFileName, out _) is { } nestedZip)
-                return new ScanResult(ContentKind.Zip, nestedZip, $"{name}/{ZipFileName}");
-
-            if (FindChild(context, treeUri, docId, ResourcesDirName, out var nestedMime) is { } nestedRes &&
-                string.Equals(nestedMime, DocumentsContract.Document.MimeTypeDir, StringComparison.Ordinal) &&
-                HasChild(context, treeUri, nestedRes, ManifestFileName))
+            // 1) Resources/ with manifest.yml
+            if (FindChild(context, treeUri, docId, ResourcesDirName, out var resMime) is { } resId &&
+                string.Equals(resMime, DocumentsContract.Document.MimeTypeDir, StringComparison.Ordinal) &&
+                HasChild(context, treeUri, resId, ManifestFileName))
             {
-                return new ScanResult(ContentKind.Directory, nestedRes, $"{name}/{ResourcesDirName}");
+                return new ScanResult(ContentKind.Directory, resId, Join(path, ResourcesDirName));
+            }
+
+            // 2) Known archive names (resources.zip / client.zip / content.zip)
+            foreach (var archive in ArchiveNames)
+            {
+                if (FindChild(context, treeUri, docId, archive, out var archiveMime) is { } archiveId &&
+                    !string.Equals(archiveMime, DocumentsContract.Document.MimeTypeDir, StringComparison.Ordinal))
+                {
+                    return new ScanResult(ContentKind.Zip, archiveId, Join(path, archive));
+                }
+            }
+
+            // 3) Any .zip at shallow depth whose name hints at game content
+            if (depth <= 2)
+            {
+                foreach (var (name, childId) in ListFiles(context, treeUri, docId))
+                {
+                    if (!name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    var lower = name.ToLowerInvariant();
+                    if (lower.Contains("resource") || lower.Contains("client") || lower.Contains("content") || lower.Contains("ss14"))
+                        return new ScanResult(ContentKind.Zip, childId, Join(path, name));
+                }
+            }
+
+            if (depth >= maxDepth)
+                continue;
+
+            foreach (var (name, childId) in ListDirectories(context, treeUri, docId))
+            {
+                if (name.Equals("Android", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("DCIM", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("Music", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("Movies", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("Pictures", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                queue.Enqueue((childId, Join(path, name), depth + 1));
             }
         }
 
         return ScanResult.Empty;
     }
 
-    public static void SaveSelection(Context context, global::Android.Net.Uri treeUri, string displayName, ScanResult scan, string importedPath)
+    private static string Join(string a, string b) => string.IsNullOrEmpty(a) ? b : $"{a}/{b}";
+
+    public static void SaveSelection(Context context, global::Android.Net.Uri treeUri, string displayName, ContentKind kind, string importedPath)
     {
         context.GetSharedPreferences(PrefsName, FileCreationMode.Private)?.Edit()?
             .PutString(KeyUri, treeUri.ToString())?
             .PutString(KeyName, displayName)?
-            .PutString(KeyKind, scan.Kind == ContentKind.Zip ? "zip" : "dir")?
+            .PutString(KeyKind, kind == ContentKind.Zip ? "zip" : "dir")?
             .PutString(KeyPath, importedPath)?
             .PutBoolean(KeyPrompted, true)?
             .Apply();
     }
 
-    public static string Import(Context context, global::Android.Net.Uri treeUri, ScanResult scan, string filesDir)
+    // Imports the scanned source. A zip is inspected: archives that contain
+    // Resources/manifest.yml (client.zip) are extracted, plain resource packs
+    // (resources.zip with manifest.yml at the root) are mounted as a zip.
+    public static (ContentKind Kind, string Path) Import(
+        Context context, global::Android.Net.Uri treeUri, ScanResult scan, string filesDir)
     {
         var root = GetContentRoot(filesDir);
         if (Directory.Exists(root))
@@ -244,14 +321,9 @@ public static class GameFolderStorage
 
         if (scan.Kind == ContentKind.Zip)
         {
-            var target = GetZipPath(filesDir);
             using var input = OpenDocument(context, treeUri, scan.SourceDocId) ??
-                              throw new IOException("Cannot open resources.zip");
-            using var output = File.Create(target);
-            input.CopyTo(output);
-            if (output.Length == 0)
-                throw new IOException("resources.zip is empty");
-            return target;
+                              throw new IOException("Cannot open archive");
+            return ImportArchive(input, filesDir);
         }
 
         var dirTarget = GetDirPath(filesDir);
@@ -260,7 +332,86 @@ public static class GameFolderStorage
         CopyDirectory(context, treeUri, scan.SourceDocId, dirTarget, ref copied);
         if (copied == 0)
             throw new IOException("Resources folder is empty");
-        return dirTarget;
+        return (ContentKind.Directory, dirTarget);
+    }
+
+    // Imports a zip the user picked directly from a file manager.
+    public static (ContentKind Kind, string Path) ImportArchive(Stream input, string filesDir)
+    {
+        var root = GetContentRoot(filesDir);
+        Directory.CreateDirectory(root);
+
+        var tempZip = Path.Combine(root, ".import.zip");
+        using (var output = File.Create(tempZip))
+            input.CopyTo(output);
+
+        try
+        {
+            using var archive = System.IO.Compression.ZipFile.OpenRead(tempZip);
+            var entries = archive.Entries
+                .Where(e => !string.IsNullOrEmpty(e.Name))
+                .ToList();
+
+            // client.zip style: .../Resources/manifest.yml
+            var resourcesManifest = entries.FirstOrDefault(e =>
+                e.FullName.Replace('\\', '/').EndsWith($"{ResourcesDirName}/{ManifestFileName}", StringComparison.OrdinalIgnoreCase));
+            var rootManifest = entries.FirstOrDefault(e =>
+                e.FullName.Replace('\\', '/').Equals(ManifestFileName, StringComparison.OrdinalIgnoreCase));
+
+            if (resourcesManifest != null)
+            {
+                var normalized = resourcesManifest.FullName.Replace('\\', '/');
+                var prefix = normalized[..(normalized.Length - ManifestFileName.Length)];
+                var dirTarget = GetDirPath(filesDir);
+                if (Directory.Exists(dirTarget))
+                    Directory.Delete(dirTarget, true);
+                Directory.CreateDirectory(dirTarget);
+
+                var extracted = 0;
+                foreach (var entry in entries)
+                {
+                    var name = entry.FullName.Replace('\\', '/');
+                    if (!name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    var relative = name[prefix.Length..].TrimStart('/');
+                    if (relative.Length == 0)
+                        continue;
+
+                    var target = Path.GetFullPath(Path.Combine(dirTarget, relative));
+                    if (!target.StartsWith(Path.GetFullPath(dirTarget), StringComparison.Ordinal))
+                        continue; // zip slip guard
+
+                    var targetDir = Path.GetDirectoryName(target);
+                    if (!string.IsNullOrEmpty(targetDir))
+                        Directory.CreateDirectory(targetDir);
+
+                    entry.ExtractToFile(target, overwrite: true);
+                    extracted++;
+                }
+
+                if (extracted == 0 || !File.Exists(Path.Combine(dirTarget, ManifestFileName)))
+                    throw new InvalidDataException("Archive has no Resources/manifest.yml");
+
+                File.Delete(tempZip);
+                return (ContentKind.Directory, dirTarget);
+            }
+
+            if (rootManifest != null)
+            {
+                var target = GetZipPath(filesDir);
+                if (File.Exists(target))
+                    File.Delete(target);
+                File.Move(tempZip, target, overwrite: true);
+                return (ContentKind.Zip, target);
+            }
+
+            throw new InvalidDataException("Archive does not contain manifest.yml");
+        }
+        finally
+        {
+            try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
+        }
     }
 
     private static Stream? OpenDocument(Context context, global::Android.Net.Uri treeUri, string docId)

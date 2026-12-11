@@ -143,11 +143,11 @@
     <string name="launcher_game_folder_not_set">не выбрана</string>
     <string name="launcher_game_folder_ready">контент импортирован</string>
     <string name="launcher_game_folder_unknown">Папка с игрой</string>
-    <string name="launcher_game_folder_desc">Укажите папку с файлами игры: либо resources.zip, либо папку Resources/ с manifest.yml. Файлы один раз импортируются в хранилище приложения и могут использоваться вместо загрузок.</string>
+    <string name="launcher_game_folder_desc">Укажите папку с игрой (подойдёт и вся папка установки Steam) или выберите resources.zip / client.zip напрямую. Лаунчер найдёт Resources/manifest.yml, импортирует контент в хранилище приложения и сможет использовать его вместо загрузок.</string>
     <string name="launcher_game_folder_title">Папка с игрой</string>
     <string name="launcher_game_folder_choose">Выбрать папку</string>
     <string name="launcher_game_folder_skip">Не сейчас</string>
-    <string name="launcher_game_folder_intro">Если файлы игры уже есть на телефоне (например, скопированная папка плейтеста из Steam), выберите её — лаунчер будет брать ресурсы из неё вместо скачивания. Это можно сделать позже в «Настройках».</string>
+    <string name="launcher_game_folder_intro">Если файлы игры уже есть на телефоне, выберите папку (или .zip). Лаунчер найдёт внутри Resources/manifest.yml или resources.zip, один раз импортирует и будет использовать вместо скачивания. Это можно сделать позже в «Настройках».</string>
     <string name="launcher_game_folder_scanning">Сканируем папку…</string>
     <string name="launcher_game_folder_found_zip" formatted="false">Найден {0}. Импортировать в хранилище приложения?</string>
     <string name="launcher_game_folder_found_dir" formatted="false">Найдена папка {0}. Импортировать в хранилище приложения?</string>
@@ -165,4 +165,5 @@
     <string name="launcher_sandbox_low_ram_warning" formatted="false">Внимание: на устройстве {0} ГБ ОЗУ. Локальный сервер вместе с игрой, скорее всего, упадёт или будет непригодно тормозить. Лучше подключаться к серверу.</string>
     <string name="launcher_sandbox_low_ram_title">Не рекомендуется</string>
     <string name="launcher_sandbox_low_ram_confirm" formatted="false">Обнаружено всего {0} ГБ ОЗУ. Локальный сервер и игра на одном устройстве почти наверняка упрутся в память. Всё равно запустить?</string>
+    <string name="launcher_game_folder_choose_zip">Выбрать .zip</string>
 </resources>

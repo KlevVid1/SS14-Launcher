@@ -16,9 +16,26 @@ namespace Content.Android;
 public sealed partial class LauncherActivity
 {
     private const int RequestCodePickGameFolder = 1004;
+    private const int RequestCodePickGameArchive = 1005;
 
     private Button? _gameFolderButton;
     private CheckBox? _useLocalContentCheck;
+
+    // SAF ids look like "primary:Download/SS14Deep"; show just the last path component.
+    private static string? CleanSafName(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+
+        var value = global::Android.Net.Uri.Decode(raw) ?? raw;
+        var colon = value.LastIndexOf(':');
+        if (colon >= 0 && colon + 1 < value.Length)
+            value = value[(colon + 1)..];
+        var slash = value.LastIndexOf('/');
+        if (slash >= 0 && slash + 1 < value.Length)
+            value = value[(slash + 1)..];
+        return value.Length == 0 ? null : value;
+    }
 
     private void PickGameFolder()
     {
@@ -36,6 +53,75 @@ public sealed partial class LauncherActivity
         }
     }
 
+    private void PickGameArchive()
+    {
+        var intent = new Intent(Intent.ActionOpenDocument);
+        intent.AddCategory(Intent.CategoryOpenable);
+        intent.SetType("*/*");
+        intent.AddFlags(ActivityFlags.GrantReadUriPermission |
+                        ActivityFlags.GrantPersistableUriPermission);
+        try
+        {
+            StartActivityForResult(intent, RequestCodePickGameArchive);
+        }
+        catch (Exception ex)
+        {
+            Toast.MakeText(this, FormatText(Resource.String.launcher_game_folder_picker_failed, ex.Message), ToastLength.Long)?.Show();
+        }
+    }
+
+    private void HandleGameArchivePicked(Intent? data)
+    {
+        var uri = data?.Data;
+        if (uri == null)
+            return;
+
+        try
+        {
+            ContentResolver?.TakePersistableUriPermission(uri, ActivityFlags.GrantReadUriPermission);
+        }
+        catch
+        {
+        }
+
+        var name = CleanSafName(uri.LastPathSegment) ?? "archive.zip";
+        var progress = new ProgressDialog(this) { Indeterminate = true };
+        progress.SetMessage(GetString(Resource.String.launcher_game_folder_importing));
+        progress.SetCancelable(false);
+        progress.Show();
+
+        Task.Run(() =>
+        {
+            try
+            {
+                using var input = ContentResolver?.OpenInputStream(uri) ??
+                                  throw new IOException("Cannot open selected archive");
+                var imported = GameFolderStorage.ImportArchive(input, FilesDir?.AbsolutePath ?? string.Empty);
+                GameFolderStorage.SaveSelection(this, uri, name, imported.Kind, imported.Path);
+                GameFolderStorage.SetUseLocalContent(this, true);
+
+                RunOnUiThread(() =>
+                {
+                    try { progress.Dismiss(); } catch { }
+                    RefreshGameFolderUi();
+                    Toast.MakeText(this, GetString(Resource.String.launcher_game_folder_imported), ToastLength.Long)?.Show();
+                });
+            }
+            catch (Exception ex)
+            {
+                RunOnUiThread(() =>
+                {
+                    try { progress.Dismiss(); } catch { }
+                    LauncherUiHelper.CreateThemedModal(this,
+                        GetString(Resource.String.launcher_game_folder_import_failed),
+                        LauncherUiHelper.CreateBodyText(this, ex.Message),
+                        [new LauncherUiHelper.ModalAction(GetString(Resource.String.launcher_close), LauncherTheme.ControlMid, LauncherTheme.Foreground, d => d.Dismiss())],
+                        maxWidthDp: 480);
+                });
+            }
+        });
+    }
+
     private void HandleGameFolderPicked(Intent? data)
     {
         var treeUri = data?.Data;
@@ -50,11 +136,8 @@ public sealed partial class LauncherActivity
         {
         }
 
-        var displayName = treeUri.LastPathSegment ?? GetString(Resource.String.launcher_game_folder_unknown);
-        // SAF last segment looks like "primary:Space Station 14 Playtest"; keep the folder part.
-        var colon = displayName.LastIndexOf(':');
-        if (colon >= 0 && colon + 1 < displayName.Length)
-            displayName = displayName[(colon + 1)..];
+        var displayName = CleanSafName(treeUri.LastPathSegment)
+                          ?? GetString(Resource.String.launcher_game_folder_unknown);
 
         var loading = new ProgressDialog(this);
         loading.SetMessage(GetString(Resource.String.launcher_game_folder_scanning));
@@ -114,8 +197,8 @@ public sealed partial class LauncherActivity
         {
             try
             {
-                var path = GameFolderStorage.Import(this, treeUri, scan, filesDir);
-                GameFolderStorage.SaveSelection(this, treeUri, displayName, scan, path);
+                var imported = GameFolderStorage.Import(this, treeUri, scan, filesDir);
+                GameFolderStorage.SaveSelection(this, treeUri, displayName, imported.Kind, imported.Path);
                 GameFolderStorage.SetUseLocalContent(this, true);
 
                 RunOnUiThread(() =>
@@ -196,19 +279,37 @@ public sealed partial class LauncherActivity
         status.SetTextIsSelectable(true);
         body.AddView(status);
 
-        var choose = LauncherUiHelper.CreateButton(this, GetString(Resource.String.launcher_game_folder_choose),
-            LauncherTheme.ControlHigh, global::Android.Graphics.Color.White, null, 12.5f, true, 36, 3f);
-        choose.LayoutParameters = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, LauncherTheme.Dp(36))
+        var chooseRow = new LinearLayout(this) { Orientation = Orientation.Horizontal };
+        chooseRow.LayoutParameters = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MatchParent, LauncherTheme.Dp(36))
         {
             TopMargin = LauncherTheme.Dp(10)
         };
+        body.AddView(chooseRow);
+
         Dialog? dialog = null;
+
+        var choose = LauncherUiHelper.CreateButton(this, GetString(Resource.String.launcher_game_folder_choose),
+            LauncherTheme.ControlHigh, global::Android.Graphics.Color.White, null, 12.5f, true, 36, 3f);
+        choose.LayoutParameters = new LinearLayout.LayoutParams(0, LauncherTheme.Dp(36), 1f);
         choose.Click += (_, _) =>
         {
             dialog?.Dismiss();
             PickGameFolder();
         };
-        body.AddView(choose);
+        chooseRow.AddView(choose);
+
+        var chooseZip = LauncherUiHelper.CreateButton(this, GetString(Resource.String.launcher_game_folder_choose_zip),
+            LauncherTheme.ControlMid, LauncherTheme.Foreground, null, 12f, true, 36, 3f);
+        chooseZip.LayoutParameters = new LinearLayout.LayoutParams(0, LauncherTheme.Dp(36), 1f)
+        {
+            LeftMargin = LauncherTheme.Dp(6)
+        };
+        chooseZip.Click += (_, _) =>
+        {
+            dialog?.Dismiss();
+            PickGameArchive();
+        };
+        chooseRow.AddView(chooseZip);
 
         if (local != null)
         {
@@ -261,12 +362,17 @@ public sealed partial class LauncherActivity
             body,
             [
                 new LauncherUiHelper.ModalAction(GetString(Resource.String.launcher_game_folder_skip), LauncherTheme.ControlMid, LauncherTheme.Foreground, d => d.Dismiss()),
+                new LauncherUiHelper.ModalAction(GetString(Resource.String.launcher_game_folder_choose_zip), LauncherTheme.ControlMid, LauncherTheme.Foreground, d =>
+                {
+                    d.Dismiss();
+                    PickGameArchive();
+                }),
                 new LauncherUiHelper.ModalAction(GetString(Resource.String.launcher_game_folder_choose), LauncherTheme.ControlHigh, global::Android.Graphics.Color.White, d =>
                 {
                     d.Dismiss();
                     PickGameFolder();
                 })
             ],
-            maxWidthDp: 600);
+            maxWidthDp: 620);
     }
 }

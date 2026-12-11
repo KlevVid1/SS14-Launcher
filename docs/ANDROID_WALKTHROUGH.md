@@ -65,6 +65,21 @@ Sources of truth: Copilot Chat history in `~/.config/Code - OSS/User/globalStora
      (6808 files, CPU-bound) was cancelled — not completed on this device. Not verified: entering a
      live round.
 
+   - **Game folder accepts a whole install (follow-up):** scan is now BFS up to 4 levels and also
+     recognises `client.zip` / `content.zip` / `*resource*|*client*|*content*|*ss14*.zip`; archives
+     that contain `Resources/manifest.yml` are extracted into app storage, while plain resource packs
+     are mounted as zip. Added "Choose .zip" (ACTION_OPEN_DOCUMENT) next to "Choose folder" in the
+     Options dialog and in the first-run prompt. Display names are cleaned (`primary:Download/...`
+     → `Download` / `file.zip`). Verified: nested `A/B/Resources` folder import and a client.zip-style
+     archive (extracted to `Resources/`); label and "Content:" status update correctly.
+   - **Does it launch? (verified):** yes. On the Redmi 9 the client process starts, initialises the
+     style sheet and reaches `Content.Client.MainMenu.MainScreen`; screenshot shows the space main menu
+     with Username/Server Address and the mobile controls (EXAM/DROP/BAG/…, thumbstick, SRV badge). The
+     offline sandbox auto-connect to 127.0.0.1:32124 failed once ("no response from remote host") and
+     the local server process was restarted by the OS under memory pressure (2.8 GB device), so a
+     playable local round is not expected there. A real-server join still needs the ACZ download to
+     finish.
+
 ## Known traps
 
 - `/mnt/B/java21` is actually OpenJDK 17. It built the simple APK; if the full build demands JDK 21 features, install a real JDK 21 under `/mnt/B`.
