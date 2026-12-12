@@ -597,8 +597,10 @@ public sealed class AczClient
                 if (!actualHash.AsSpan().SequenceEqual(entry.Hash))
                     throw new InvalidDataException($"Downloaded file hash does not match the manifest: {entry.Path}");
 
-                // Store server content using fast compression to reduce storage use.
-                var zipEntry = zip.CreateEntry(entry.Path, CompressionLevel.Fastest);
+                // Textures, audio and assemblies are already compressed; deflating them again only
+                // burns CPU on the phone (this used to dominate the download). Only text-ish files
+                // are worth compressing.
+                var zipEntry = zip.CreateEntry(entry.Path, CompressionFor(entry.Path));
                 using (var entryStream = zipEntry.Open())
                 {
                     entryStream.Write(entryData.Span);
@@ -621,6 +623,21 @@ public sealed class AczClient
         }
 
         return written;
+    }
+
+    /// <summary>
+    ///     Compression for a file stored in the local content zip. Media and assemblies are already
+    ///     compressed, so they are stored as-is; yaml/json/text still benefit from deflate.
+    /// </summary>
+    private static CompressionLevel CompressionFor(string path)
+    {
+        var ext = Path.GetExtension(path).ToLowerInvariant();
+        return ext switch
+        {
+            ".png" or ".jpg" or ".jpeg" or ".webp" or ".ogg" or ".wav" or ".mp3" or ".opus"
+                or ".zip" or ".dll" or ".pdb" or ".ttf" or ".otf" => CompressionLevel.NoCompression,
+            _ => CompressionLevel.Fastest,
+        };
     }
 
     private static async Task ReadEntryBytesAsync(

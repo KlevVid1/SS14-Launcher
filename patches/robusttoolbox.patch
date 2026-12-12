@@ -4069,7 +4069,7 @@ index b123184b3..c4a80ddc5 100644
          ///     Whether content sandboxing will be enabled & enforced.
          /// </summary>
 diff --git a/Robust.Server/ServerStatus/StatusHost.cs b/Robust.Server/ServerStatus/StatusHost.cs
-index 402905555..f69159f62 100644
+index 402905555..7f5723a0f 100644
 --- a/Robust.Server/ServerStatus/StatusHost.cs
 +++ b/Robust.Server/ServerStatus/StatusHost.cs
 @@ -74,7 +74,16 @@ namespace Robust.Server.ServerStatus
@@ -4090,6 +4090,64 @@ index 402905555..f69159f62 100644
              }
  
              /*
+@@ -320,9 +329,18 @@ namespace Robust.Server.ServerStatus
+                 if (RequestMethod == HttpMethod.Head)
+                     return;
+ 
+-                using var writer = new StreamWriter(_context.Response.OutputStream, EncodingHelpers.UTF8);
++                // A client may disappear while we write (cancelled download, closed tab, phone
++                // suspending the app). That is not an error worth killing the server over.
++                try
++                {
++                    using var writer = new StreamWriter(_context.Response.OutputStream, EncodingHelpers.UTF8);
+ 
+-                await writer.WriteAsync(text);
++                    await writer.WriteAsync(text);
++                }
++                catch (Exception e) when (e is IOException or HttpListenerException or ObjectDisposedException)
++                {
++                    // Client is gone; nothing useful to do with the response any more.
++                }
+             }
+ 
+             public Task RespondAsync(byte[] data, HttpStatusCode code = HttpStatusCode.OK, string contentType = "text/plain")
+@@ -344,8 +362,15 @@ namespace Robust.Server.ServerStatus
+                     return;
+                 }
+ 
+-                await _context.Response.OutputStream.WriteAsync(data);
+-                _context.Response.Close();
++                try
++                {
++                    await _context.Response.OutputStream.WriteAsync(data);
++                    _context.Response.Close();
++                }
++                catch (Exception e) when (e is IOException or HttpListenerException or ObjectDisposedException)
++                {
++                    // Client aborted the transfer (cancelled download / app suspended).
++                }
+             }
+ 
+             public Task RespondErrorAsync(HttpStatusCode code)
+@@ -360,9 +385,15 @@ namespace Robust.Server.ServerStatus
+                 _context.Response.StatusCode = (int)code;
+                 _context.Response.ContentType = "application/json";
+ 
+-                await JsonSerializer.SerializeAsync(_context.Response.OutputStream, jsonData);
+-
+-                _context.Response.Close();
++                try
++                {
++                    await JsonSerializer.SerializeAsync(_context.Response.OutputStream, jsonData);
++                    _context.Response.Close();
++                }
++                catch (Exception e) when (e is IOException or HttpListenerException or ObjectDisposedException)
++                {
++                    // Client aborted the transfer.
++                }
+             }
+ 
+             public Task<Stream> RespondStreamAsync(HttpStatusCode code = HttpStatusCode.OK)
 diff --git a/Robust.Shared.CompNetworkGenerator/ComponentNetworkGenerator.cs b/Robust.Shared.CompNetworkGenerator/ComponentNetworkGenerator.cs
 index ae8177b9b..78d911902 100644
 --- a/Robust.Shared.CompNetworkGenerator/ComponentNetworkGenerator.cs

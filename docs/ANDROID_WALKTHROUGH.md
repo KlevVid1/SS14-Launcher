@@ -222,6 +222,36 @@ What this does **not** patch: content-side work (roof tile merging, camera zoom,
 cvars). Those live in `Content.Client`/`Content.Shared`, and for a foreign version they come from the
 server's `client.zip`, so they only apply when the APK's own content is used (LAN / matching version).
 
+## Content download (ACZ) - no game folder needed
+
+The launcher speaks the same ACZ protocol as the official launcher (`AczClient`): it fetches
+`/manifest.txt` ("Robust Content Manifest 1"), POSTs batches of file indices to `/download` with
+`X-Robust-Download-Protocol: 1`, decompresses the zstd stream, verifies every file with BLAKE2b,
+reuses files from the previous cache zip (and from a fresh `.partial.zip` after a cancel) and writes
+the result as one zip in `content_cache/`, which the engine mounts with `--mount-zip`.
+
+Two fixes were needed to make that practical:
+
+- **Do not re-deflate media.** Files used to be written into the cache zip with
+  `CompressionLevel.Fastest`, which burned minutes of CPU re-compressing PNG/OGG/assemblies on the
+  phone. `AczClient.CompressionFor` now stores already-compressed extensions uncompressed.
+- **Prefer server content when the server hosts ACZ** (`!build.Acz` in the bundled-content
+  shortcut). A fork can run the same engine version with different resources, and the APK's bundled
+  pack would then be wrong.
+
+Device verification (2026-12-12, Redmi 9): direct connect to the LAN server with ACZ enabled (engine
+298, so no engine download) -> `Content update: reusing 781 files, downloading 6069` -> the cache zip
+was written -> the client mounted it and reached InGame (`Mount zip = .../9EC8...zip`, `RunLevel
+InGame`, FPS 21). No game folder was involved.
+
+Also fixed while testing: `StatusHost.RespondAsync` crashed the whole server with an unhandled
+`HttpListenerException: Broken pipe` when a client cancelled a download mid-response. String, byte
+and JSON responses now swallow IO/disposed-connection errors.
+
+**Speed tip:** phone Wi-Fi gave ~20 KB/s on that download, which is unusable for ~350 MB. With
+`gnirehtet` (reverse tethering over USB) the same download finished in about a minute:
+`gnirehtet run` (relay + VPN), stop with `gnirehtet stop`.
+
 ## Build times (8 cores, warm NuGet cache)
 
 Use `scripts/build-android.sh`. It verifies the toolchain paths (the surrounding shell may have a stale

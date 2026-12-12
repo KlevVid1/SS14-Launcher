@@ -60,6 +60,11 @@ https://github.com/SolomonNumb1/space-station-14-mobile (local clone: `mobile-re
   default parameter values whose enum type cannot be resolved (stub creation throws there).
   Verified on device with a real downloaded 266.0.0 engine. Content-side patches (roof/zoom/light cvars) cannot be applied that way - they come from
   the server's `client.zip` on foreign versions. See `ANDROID_WALKTHROUGH.md`.
+- Content from the network: `AczClient` implements the official ACZ protocol (manifest, batched
+  `/download` POST, zstd, BLAKE2b, partial-zip resume). Server-hosted ACZ content is preferred over
+  the APK bundle (`!build.Acz`), and already-compressed files are stored in the cache zip without
+  re-deflating. Verified on device: 6849 files downloaded, mounted, reached InGame without any game
+  folder. The status host also no longer crashes on a client cancelling a download (broken pipe).
 - Server console: `server-local/start-console.sh` starts the LAN server with a FIFO console, e.g.
   `echo "power_restore" > server-local/console.fifo`. `power_restore` (admin, Debug flag) charges all
   batteries and switches every APC breaker back on - used to light up Saltern's station.

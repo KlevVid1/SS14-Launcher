@@ -2230,7 +2230,10 @@ public sealed partial class LauncherActivity : Activity
             // LAN/dev server with the same engine build: the APK already bundles matching
             // resources, and a dev server does not host ACZ content. Mount the bundled
             // resources instead of trying to download from it.
-            if (IsPrivateHost(parsedAddress.Host) &&
+            // Prefer the server's own content when it hosts ACZ: a fork can run the same engine
+            // version with different resources, and the bundled pack would then be wrong.
+            if (!build.Acz &&
+                IsPrivateHost(parsedAddress.Host) &&
                 EngineMatchesBundled(build.EngineVersion) &&
                 FilesDir?.AbsolutePath is { } filesRoot)
             {
@@ -3378,7 +3381,7 @@ public sealed partial class LauncherActivity : Activity
         catch {}
     }
 
-    public const string CurrentAppVersion = "v1.5.2";
+    public const string CurrentAppVersion = "v1.5.3";
 
 
     public string GetCurrentAppVersion()
