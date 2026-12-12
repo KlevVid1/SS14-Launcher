@@ -61,10 +61,13 @@ https://github.com/SolomonNumb1/space-station-14-mobile (local clone: `mobile-re
   Verified on device with a real downloaded 266.0.0 engine. Content-side patches (roof/zoom/light cvars) cannot be applied that way - they come from
   the server's `client.zip` on foreign versions. See `ANDROID_WALKTHROUGH.md`.
 - Content from the network: `AczClient` implements the official ACZ protocol (manifest, batched
-  `/download` POST, zstd, BLAKE2b, partial-zip resume). Server-hosted ACZ content is preferred over
-  the APK bundle (`!build.Acz`), and already-compressed files are stored in the cache zip without
-  re-deflating. Verified on device: 6849 files downloaded, mounted, reached InGame without any game
-  folder. The status host also no longer crashes on a client cancelling a download (broken pipe).
+  `/download` POST, zstd, BLAKE2b). Content is stored **content addressed** in `ContentBlobStore`
+  (`content_cache/blobs/<hash>` + `versions/<hash>.json`), so files shared between servers are
+  downloaded and kept once; the mount zip is assembled from blobs (newest one kept, rest GC'd).
+  Server-hosted ACZ content is preferred over the APK bundle (`!build.Acz`), and already-compressed
+  files are stored without re-deflating. Verified on device: 6849 files downloaded, mounted, reached
+  InGame without any game folder; the store itself has a desktop test suite. The status host no
+  longer crashes when a client cancels a download (broken pipe).
 - Server console: `server-local/start-console.sh` starts the LAN server with a FIFO console, e.g.
   `echo "power_restore" > server-local/console.fifo`. `power_restore` (admin, Debug flag) charges all
   batteries and switches every APC breaker back on - used to light up Saltern's station.

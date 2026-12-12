@@ -11,6 +11,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Content.Android.Launcher.Models;
+using Content.Android.Launcher.Storage;
 using Content.Android.Launcher.Utility;
 using Robust.Shared.Utility;
 using SharpZstd.Interop;
@@ -273,66 +274,50 @@ public sealed class AczClient
             return targetZip;
         }
 
-        var partialZipName = $"{finalHash}.partial.zip";
-        var partialZip = Path.Combine(cacheDir, partialZipName);
-        var hasFreshPartial = IsFreshPartialFile(partialZip);
+        // Content addressed store: files already downloaded for any other server are reused, so a
+        // second server only fetches what is actually new. This replaces the old "previous zip of
+        // the same server" delta, which could not share anything between servers.
+        var store = new ContentBlobStore(cacheDir, message => global::Android.Util.Log.Info("SS14Launcher", message));
+
+        var missing = new List<ManifestEntry>();
+        var available = new List<(string Path, string Hash)>(entries.Count);
+        foreach (var entry in entries)
+        {
+            var key = ContentBlobStore.ToKey(entry.Hash);
+            if (store.HasBlob(key))
+                available.Add((entry.Path, key));
+            else
+                missing.Add(entry);
+        }
+
+        global::Android.Util.Log.Info("SS14Launcher",
+            $"Content update: {available.Count} files from the shared store, downloading {missing.Count}");
+
         var tempZip = Path.Combine(cacheDir, $"{Guid.NewGuid():N}.tmp");
-        var copiedExistingPartial = false;
         try
         {
             using (var fileStream = new FileStream(tempZip, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1048576))
             using (var zip = new ZipArchive(fileStream, ZipArchiveMode.Create))
             {
-                var baseArchives = new List<ZipArchive>(2);
-                try
+                if (available.Count > 0)
                 {
-                    if (hasFreshPartial)
-                    {
-                        var partialArc = OpenPreviousZip(cacheDir, partialZipName);
-                        if (partialArc != null) baseArchives.Add(partialArc);
-                    }
-                    if (!string.IsNullOrEmpty(previousZipName) && !string.Equals(previousZipName, partialZipName, StringComparison.OrdinalIgnoreCase))
-                    {
-                        var prevArc = OpenPreviousZip(cacheDir, previousZipName);
-                        if (prevArc != null) baseArchives.Add(prevArc);
-                    }
-
-                    var missing = baseArchives.Count == 0
-                        ? entries
-                        : ReuseCachedEntries(baseArchives, zip, entries, progress, cancel);
-                    copiedExistingPartial = true;
-
-                    if (missing.Count > 0)
-                        await DownloadEntriesAsync(downloadUrl, zip, missing, progress, cancel);
+                    ContentZipAssembler.WriteFromBlobs(store, zip, available,
+                        (done, total) => progress?.Invoke(done, total, $"Assembling cached files… ({done}/{total})"),
+                        cancel);
                 }
-                finally
-                {
-                    foreach (var arc in baseArchives)
-                    {
-                        try { arc.Dispose(); } catch { }
-                    }
-                }
+
+                if (missing.Count > 0)
+                    await DownloadEntriesAsync(downloadUrl, zip, store, missing, progress, cancel);
             }
 
             File.Move(tempZip, targetZip, overwrite: true);
-            if (File.Exists(partialZip))
-            {
-                try { File.Delete(partialZip); } catch { }
-            }
+
+            // Remember which blobs this build needs, so the shared store can be garbage collected
+            // once old builds are dropped.
+            store.SaveVersion(finalHash, entries.Select(e => (e.Path, ContentBlobStore.ToKey(e.Hash))).ToList());
+            store.CollectGarbage();
+
             return targetZip;
-        }
-        catch (Exception ex) when (ex is OperationCanceledException or IOException or HttpRequestException)
-        {
-            if (File.Exists(tempZip) && new FileInfo(tempZip).Length > 22 && (copiedExistingPartial || !hasFreshPartial))
-            {
-                try
-                {
-                    File.Move(tempZip, partialZip, overwrite: true);
-                    File.SetLastWriteTimeUtc(partialZip, DateTime.UtcNow);
-                }
-                catch { }
-            }
-            throw;
         }
         finally
         {
@@ -343,116 +328,10 @@ public sealed class AczClient
         }
     }
 
-    private static ZipArchive? OpenPreviousZip(string cacheDir, string? previousZipName)
-    {
-        if (string.IsNullOrEmpty(previousZipName) ||
-            !string.Equals(previousZipName, Path.GetFileName(previousZipName), StringComparison.Ordinal) ||
-            !previousZipName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-            return null;
-
-        try
-        {
-            return ZipFile.OpenRead(Path.Combine(cacheDir, previousZipName));
-        }
-        catch (Exception e) when (e is IOException or InvalidDataException)
-        {
-            // A missing or corrupt old cache should fall back to a full download.
-            return null;
-        }
-    }
-
-    private static List<ManifestEntry> ReuseCachedEntries(
-        List<ZipArchive> previousArchives,
-        ZipArchive output,
-        List<ManifestEntry> entries,
-        Action<int, int, string>? progress,
-        CancellationToken cancel)
-    {
-        var validArchives = new List<ZipArchive>(previousArchives.Count);
-        foreach (var arc in previousArchives)
-        {
-            try
-            {
-                _ = arc.Entries.Count;
-                validArchives.Add(arc);
-            }
-            catch (InvalidDataException) { }
-        }
-        if (validArchives.Count == 0)
-            return entries;
-
-        var missing = new List<ManifestEntry>();
-        var buffer = new byte[65536];
-        var elapsed = System.Diagnostics.Stopwatch.StartNew();
-        var lastProgressTime = -150L;
-        for (var i = 0; i < entries.Count; i++)
-        {
-            cancel.ThrowIfCancellationRequested();
-            if (elapsed.ElapsedMilliseconds - lastProgressTime >= 150)
-            {
-                lastProgressTime = elapsed.ElapsedMilliseconds;
-                progress?.Invoke(i, entries.Count, $"Checking cached files… ({i}/{entries.Count})");
-            }
-
-            var entry = entries[i];
-            ZipArchiveEntry? oldEntry = null;
-            foreach (var arc in validArchives)
-            {
-                var candidate = arc.GetEntry(entry.Path);
-                if (candidate != null && MatchesHash(candidate, entry.Hash, buffer, cancel))
-                {
-                    oldEntry = candidate;
-                    break;
-                }
-            }
-            if (oldEntry == null)
-            {
-                missing.Add(entry);
-                continue;
-            }
-
-            using var input = oldEntry.Open();
-            using var target = output.CreateEntry(entry.Path, CompressionLevel.Fastest).Open();
-            int read;
-            while ((read = input.Read(buffer)) != 0)
-            {
-                cancel.ThrowIfCancellationRequested();
-                target.Write(buffer.AsSpan(0, read));
-            }
-        }
-
-        progress?.Invoke(entries.Count, entries.Count, $"Reused {entries.Count - missing.Count} cached files");
-        global::Android.Util.Log.Info("SS14Launcher", $"Content update: reusing {entries.Count - missing.Count} files, downloading {missing.Count}");
-        return missing;
-    }
-
-    private static bool MatchesHash(ZipArchiveEntry entry, byte[] expected, byte[] buffer, CancellationToken cancel)
-    {
-        var state = new CryptoGenericHashBlake2B.State();
-        CryptoGenericHashBlake2B.Init(ref state, ReadOnlySpan<byte>.Empty, ContentHashLength);
-        try
-        {
-            using var stream = entry.Open();
-            int read;
-            while ((read = stream.Read(buffer)) != 0)
-            {
-                cancel.ThrowIfCancellationRequested();
-                CryptoGenericHashBlake2B.Update(ref state, buffer.AsSpan(0, read));
-            }
-        }
-        catch (Exception e) when (e is IOException or InvalidDataException)
-        {
-            return false;
-        }
-
-        Span<byte> actual = stackalloc byte[ContentHashLength];
-        CryptoGenericHashBlake2B.Final(ref state, actual);
-        return actual.SequenceEqual(expected);
-    }
-
     private async Task DownloadEntriesAsync(
         string downloadUrl,
         ZipArchive zip,
+        ContentBlobStore store,
         List<ManifestEntry> entries,
         Action<int, int, string>? progress,
         CancellationToken cancel)
@@ -473,6 +352,7 @@ public sealed class AczClient
                     var writtenInBatch = await DownloadBatchAsync(
                         downloadUrl,
                         zip,
+                        store,
                         entries,
                         completed,
                         batchStart + count - completed,
@@ -495,6 +375,7 @@ public sealed class AczClient
     private async Task<int> DownloadBatchAsync(
         string downloadUrl,
         ZipArchive zip,
+        ContentBlobStore store,
         List<ManifestEntry> allEntries,
         int offset,
         int count,
@@ -597,10 +478,13 @@ public sealed class AczClient
                 if (!actualHash.AsSpan().SequenceEqual(entry.Hash))
                     throw new InvalidDataException($"Downloaded file hash does not match the manifest: {entry.Path}");
 
+                // Keep the file in the shared store so other servers never download it again.
+                store.WriteBlob(ContentBlobStore.ToKey(entry.Hash), entryData.Span);
+
                 // Textures, audio and assemblies are already compressed; deflating them again only
                 // burns CPU on the phone (this used to dominate the download). Only text-ish files
                 // are worth compressing.
-                var zipEntry = zip.CreateEntry(entry.Path, CompressionFor(entry.Path));
+                var zipEntry = zip.CreateEntry(entry.Path, ContentZipAssembler.CompressionFor(entry.Path));
                 using (var entryStream = zipEntry.Open())
                 {
                     entryStream.Write(entryData.Span);
@@ -623,21 +507,6 @@ public sealed class AczClient
         }
 
         return written;
-    }
-
-    /// <summary>
-    ///     Compression for a file stored in the local content zip. Media and assemblies are already
-    ///     compressed, so they are stored as-is; yaml/json/text still benefit from deflate.
-    /// </summary>
-    private static CompressionLevel CompressionFor(string path)
-    {
-        var ext = Path.GetExtension(path).ToLowerInvariant();
-        return ext switch
-        {
-            ".png" or ".jpg" or ".jpeg" or ".webp" or ".ogg" or ".wav" or ".mp3" or ".opus"
-                or ".zip" or ".dll" or ".pdb" or ".ttf" or ".otf" => CompressionLevel.NoCompression,
-            _ => CompressionLevel.Fastest,
-        };
     }
 
     private static async Task ReadEntryBytesAsync(

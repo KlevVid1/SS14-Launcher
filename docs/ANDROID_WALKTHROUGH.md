@@ -230,14 +230,38 @@ The launcher speaks the same ACZ protocol as the official launcher (`AczClient`)
 reuses files from the previous cache zip (and from a fresh `.partial.zip` after a cancel) and writes
 the result as one zip in `content_cache/`, which the engine mounts with `--mount-zip`.
 
-Two fixes were needed to make that practical:
+### Content addressed store (like the official launcher's `content.db`)
 
-- **Do not re-deflate media.** Files used to be written into the cache zip with
-  `CompressionLevel.Fastest`, which burned minutes of CPU re-compressing PNG/OGG/assemblies on the
-  phone. `AczClient.CompressionFor` now stores already-compressed extensions uncompressed.
+Files downloaded from any server are stored **once**, named by their BLAKE2b hash
+(`ContentBlobStore`):
+
+```
+content_cache/
+  blobs/AB/ABCDEF...        file contents, one copy per unique file
+  versions/<hash>.json      path -> hash list for one server build
+  <hash>.zip                assembled mount zip for the newest build
+```
+
+- reuse is per **file content**, not per server: a second server that shares 80% of the files only
+  downloads the remaining 20%;
+- an interrupted download resumes by itself, because finished files are already blobs;
+- `CollectGarbage` keeps the newest three version lists, the newest assembled zip, and deletes every
+  blob no longer referenced (so old servers do not leak disk);
+- assembled zips are just a cache: they are rebuilt from local blobs in a couple of seconds.
+
+Two more fixes in the same area:
+
+- **Do not re-deflate media.** Files used to be written with `CompressionLevel.Fastest`, which
+  burned minutes of CPU re-compressing PNG/OGG/assemblies on the phone.
+  `ContentZipAssembler.CompressionFor` stores already-compressed extensions uncompressed.
 - **Prefer server content when the server hosts ACZ** (`!build.Acz` in the bundled-content
   shortcut). A fork can run the same engine version with different resources, and the APK's bundled
   pack would then be wrong.
+
+The store and the zip assembly are Android-free and covered by a desktop test
+(`build-tmp/contentstore-test`, not shipped): blob accounting, duplicate suppression, byte-exact zip
+round trip, 80/20 reuse across two builds, garbage collection (versions, blobs and stale zips) and a
+7000 entry real-manifest scale run (2000 files assembled in 29 ms).
 
 Device verification (2026-12-12, Redmi 9): direct connect to the LAN server with ACZ enabled (engine
 298, so no engine download) -> `Content update: reusing 781 files, downloading 6069` -> the cache zip
