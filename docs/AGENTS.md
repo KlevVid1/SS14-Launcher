@@ -69,8 +69,11 @@ https://github.com/SolomonNumb1/space-station-14-mobile (local clone: `mobile-re
   InGame without any game folder; the store itself has a desktop test suite. The status host no
   longer crashes when a client cancels a download (broken pipe).
 - Freeze diagnostics: `GameLoop.LogFrameSpike` logs every frame >120ms with tick/update/render split
-  and GC counters; `ResourceCache.TrackLoadTime` logs resource loads >40ms. On phones the RSI/sprite/
-  texture preload cvars are disabled, so walking loads PNGs on the main thread (hitch suspect).
+  and GC counters; `ResourceCache.TrackLoadTime` logs resource loads >40ms. Walking freezes were RSI
+  PNG decoding on the main thread (computers.rsi 178ms); `RsiLoading.LoadImages` now reads bytes
+  sequentially and decodes in parallel. Ambient OGG loading (up to 339ms) remains. Full asset
+  preloading OOM-kills 2.7GB phones (GL 779MB), so it stays opt-in. GC cap on <=3.5GB devices is
+  320m/16m (was 512m/32m) which halved the swapped part of the process.
 - Server console: `server-local/start-console.sh` starts the LAN server with a FIFO console, e.g.
   `echo "power_restore" > server-local/console.fifo`. `power_restore` (admin, Debug flag) charges all
   batteries and switches every APC breaker back on - used to light up Saltern's station.

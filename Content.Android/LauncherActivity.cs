@@ -1747,6 +1747,18 @@ public sealed partial class LauncherActivity : Activity
             v => MainActivity.LaunchCVars["light.enabled"] = v ? "true" : "false");
 
         AddToggleCard(
+            GetString(Resource.String.launcher_perf_preload),
+            GetString(Resource.String.launcher_perf_preload_hint),
+            "assets_preload",
+            false,
+            v =>
+            {
+                MainActivity.LaunchCVars["res.rsipreloadingenabled"] = v ? "true" : "false";
+                MainActivity.LaunchCVars["res.spritepreloadingenabled"] = v ? "true" : "false";
+                MainActivity.LaunchCVars["res.texturepreloadingenabled"] = v ? "true" : "false";
+            });
+
+        AddToggleCard(
             GetString(Resource.String.launcher_perf_log),
             GetString(Resource.String.launcher_perf_log_hint),
             "perf_logging",
@@ -3367,6 +3379,13 @@ public sealed partial class LauncherActivity : Activity
         intent.PutExtra("cvar_raw_viewport.display_scale", prefs.GetString("camera_zoom", "1.0") ?? "1.0");
         if (prefs.GetBoolean("perf_logging", false))
             intent.PutExtra("cvar_raw_perf.log_interval", "5");
+
+        // Loading assets up front moves the RSI/texture hitches from gameplay into the loading
+        // screen; it costs memory, so it is opt-in.
+        var preload = prefs.GetBoolean("assets_preload", false);
+        intent.PutExtra("cvar_raw_res.rsipreloadingenabled", preload ? "true" : "false");
+        intent.PutExtra("cvar_raw_res.spritepreloadingenabled", preload ? "true" : "false");
+        intent.PutExtra("cvar_raw_res.texturepreloadingenabled", preload ? "true" : "false");
         // Options tab: PC "Compatibility mode" toggle -> display.compat (GLES path).
         intent.PutExtra("cvar_raw_display.compat", prefs.GetBoolean("display_compat", false) ? "true" : "false");
     }

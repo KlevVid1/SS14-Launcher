@@ -701,6 +701,22 @@ namespace Content.Android
             }
         }
 
+        private int GetTotalRamMb()
+        {
+            try
+            {
+                var am = (ActivityManager?)GetSystemService(ActivityService);
+                if (am == null) return 0;
+                var info = new ActivityManager.MemoryInfo();
+                am.GetMemoryInfo(info);
+                return (int)(info.TotalMem / (1024L * 1024L));
+            }
+            catch
+            {
+                return 0;
+            }
+        }
+
         private bool IsConstrainedMemoryDevice()
         {
             try
@@ -769,12 +785,24 @@ namespace Content.Android
             try
             {
                 AndroidMonoRuntime.DisableBranchOptimization();
-                // A 2 GB device has no room for a 1 GB GC heap: letting the heap grow that far pushes
-                // the process into swap and the whole phone starts thrashing. Keeping the limit
-                // tighter costs a little extra GC but keeps frames stable.
-                var gcLimit = IsConstrainedMemoryDevice() ? "512m" : "1024m";
+
+                // The GC heap directly competes with the GPU textures for RAM. On a phone whose swap
+                // is already full this is what produces multi hundred millisecond freezes: pages of
+                // the managed heap get swapped out and have to come back while walking. Keep the
+                // heap well below the device's RAM so it never has to grow into swap.
+                var ramMb = GetTotalRamMb();
+                var gcLimit = ramMb switch
+                {
+                    <= 0 => "512m",
+                    <= 3500 => "320m",
+                    <= 8000 => "512m",
+                    _ => "1024m",
+                };
+                var nursery = ramMb > 0 && ramMb <= 3500 ? "16m" : "32m";
                 System.Environment.SetEnvironmentVariable("MONO_GC_PARAMS",
-                    $"major=marksweep-conc,nursery-size=32m,soft-heap-limit={gcLimit}");
+                    $"major=marksweep-conc,nursery-size={nursery},soft-heap-limit={gcLimit}");
+                global::Android.Util.Log.Info("SS14Launch",
+                    $"[Main] GC: soft-heap-limit={gcLimit}, nursery={nursery} (RAM {ramMb} MB)");
             }
             catch { }
 

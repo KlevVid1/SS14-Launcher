@@ -7166,6 +7166,74 @@ index 4a0c03c7a..580473f21 100644
                          if (!_reverseEnumCache.TryAdd(e, r) &&
                              r != _reverseEnumCache[e])
                          {
+diff --git a/Robust.Shared/Resources/RsiLoading.cs b/Robust.Shared/Resources/RsiLoading.cs
+index 43f14a1a9..357d240ae 100644
+--- a/Robust.Shared/Resources/RsiLoading.cs
++++ b/Robust.Shared/Resources/RsiLoading.cs
+@@ -168,21 +168,60 @@ internal static class RsiLoading
+ 
+         var frameSize = metadata.Size;
+ 
++        // Decoding every state of an RSI is the expensive part of loading it (a computer RSI is
++        // ~120 PNGs and used to freeze the client for ~180 ms on a phone). The content streams must
++        // be read one at a time (the resource manager/zip is not thread safe), but the actual PNG
++        // decoding is independent per image, so it is done in parallel.
++        var payloads = new byte[metadata.States.Length][];
++        var totalBytes = 0;
++
+         try
+         {
+             for (var i = 0; i < metadata.States.Length; i++)
+             {
+                 var state = metadata.States[i];
+                 using var stream = openStream(state.StateId);
++                using var buffer = new MemoryStream();
++                stream.CopyTo(buffer);
++                payloads[i] = buffer.ToArray();
++                totalBytes += payloads[i].Length;
++            }
+ 
+-                var image = Image.Load<Rgba32>(decoderOptions, stream);
+-                images[i] = image;
++            // Tiny RSIs are not worth the scheduling overhead.
++            var parallel = metadata.States.Length > 4 && totalBytes > 16384;
++
++            void Decode(int i)
++            {
++                using var stream = new MemoryStream(payloads[i], writable: false);
++                images[i] = Image.Load<Rgba32>(decoderOptions, stream);
++            }
+ 
++            if (parallel)
++            {
++                System.Threading.Tasks.Parallel.For(
++                    0,
++                    metadata.States.Length,
++                    new System.Threading.Tasks.ParallelOptions
++                    {
++                        MaxDegreeOfParallelism = Math.Max(2, Math.Min(4, Environment.ProcessorCount)),
++                    },
++                    Decode);
++            }
++            else
++            {
++                for (var i = 0; i < metadata.States.Length; i++)
++                    Decode(i);
++            }
++
++            for (var i = 0; i < metadata.States.Length; i++)
++            {
++                var image = images[i];
+                 if (image.Width % frameSize.X != 0 || image.Height % frameSize.Y != 0)
+                 {
+                     var regDims = $"{image.Width}x{image.Height}";
+                     var iconDims = $"{frameSize.X}x{frameSize.Y}";
+-                    throw new RSILoadException($"State '{state.StateId}' image size ({regDims}) is not a multiple of the icon size ({iconDims}).");
++                    throw new RSILoadException(
++                        $"State '{metadata.States[i].StateId}' image size ({regDims}) is not a multiple of the icon size ({iconDims}).");
+                 }
+             }
+ 
 diff --git a/Robust.Shared/Serialization/ISerializationGenerated.cs b/Robust.Shared/Serialization/ISerializationGenerated.cs
 index 7cb0fd3d2..e90de9061 100644
 --- a/Robust.Shared/Serialization/ISerializationGenerated.cs

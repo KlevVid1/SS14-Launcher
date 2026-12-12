@@ -313,6 +313,32 @@ adb logcat -c
 adb logcat -d | grep -E "frame spike|slow .* load" | tail -n 40
 ```
 
+### Walking freezes (2026-12-12)
+
+Reported as regular hitches while walking, independent of the camera zoom. Instrumentation showed two
+causes and one false lead:
+
+1. **RSI loading on the main thread** (the main cause). Every new sprite type decodes all of the RSI's
+   PNG states: `computers.rsi` is 118 images and took **178 ms**, `closet.rsi` 62 ms, `snacks.rsi`
+   49 ms. The preload cvars are off on phones (memory), so this happens during play.
+   Fix: `RsiLoading.LoadImages` now reads the encoded bytes sequentially (the content/zip stream is
+   not thread safe) and then **decodes PNGs in parallel** (up to 4 threads). After the fix no RSI load
+   exceeded the 40 ms log threshold in a 25 s walk (was 4 loads, one of them 178 ms).
+2. **Ambient audio loading.** `AudioResource` decodes a whole OGG and creates an OpenAL buffer in one
+   main-thread call: `ambigen11.ogg` took 339 ms, `vending_machine_hum.ogg` 143 ms. Preloading audio
+   is not possible (74 ambience files, tens of MB of PCM each) and moving it off-thread is unsafe (the
+   OpenAL context is current on the main thread). These hitches remain, but they are per new ambient
+   sound, not per sprite.
+3. **Full asset preloading is not viable on this device**: enabling `res.rsipreloadingenabled` +
+   `res.spritepreloadingenabled` pushed GL texture memory from ~270 MB to **779 MB** and the system
+   killed the game (low memory killer, process died as foreground). The launcher option is therefore
+   opt-in and off by default, with a warning in the hint text.
+
+GC was not the cause: the heap is capped by `MONO_GC_PARAMS` (`soft-heap-limit=320m`,
+`nursery-size=16m` on <=3.5 GB devices, was 512m/32m), which also dropped the swapped-out part of the
+process from ~360 MB to ~130 MB. The remaining spike time is not inside tick/update/render, i.e. it
+is OS/IO (swap-in, page faults) - reduced by the tighter heap limit.
+
 ## Known traps
 
 - `/mnt/B/java21` is actually OpenJDK 17. It built the simple APK; if the full build demands JDK 21 features, install a real JDK 21 under `/mnt/B`.

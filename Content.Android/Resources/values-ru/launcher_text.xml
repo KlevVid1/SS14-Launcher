@@ -178,4 +178,6 @@
     <string name="launcher_perf_log_hint">Пишет в logcat разбивку кадра (tick/update/render) раз в 5 секунд. Для отчётов о проблемах.</string>
     <string name="launcher_perf_lighting">Освещение</string>
     <string name="launcher_perf_lighting_hint">Полное затенение или выключено ради большого прироста FPS. Без света пропадают темнота и конус обзора — это преимущество в игре, для обычных раундов лучше оставить включённым.</string>
+    <string name="launcher_perf_preload">Предзагрузка ресурсов</string>
+    <string name="launcher_perf_preload_hint">Грузит спрайты и текстуры на экране загрузки, а не во время ходьбы. Убирает большинство фризов, но резко увеличивает расход памяти — на телефоне с 2–3 ГБ система может убить игру, поэтому по умолчанию выключено.</string>
 </resources>
