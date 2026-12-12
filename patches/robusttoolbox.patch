@@ -3352,6 +3352,58 @@ index 4f3af82a3..01132d44b 100644
          ClientHandshakeComplete?.Invoke();
      }
  
+diff --git a/Robust.Client/ResourceManagement/ResourceCache.cs b/Robust.Client/ResourceManagement/ResourceCache.cs
+index b8d813253..0492f07bf 100644
+--- a/Robust.Client/ResourceManagement/ResourceCache.cs
++++ b/Robust.Client/ResourceManagement/ResourceCache.cs
+@@ -3,6 +3,7 @@ using System.Collections.Generic;
+ using System.Diagnostics.CodeAnalysis;
+ using System.IO;
+ using System.Linq;
++using System.Diagnostics;
+ using System.Runtime.CompilerServices;
+ using Robust.Client.Audio;
+ using Robust.Shared.ContentPack;
+@@ -36,7 +37,9 @@ internal sealed partial class ResourceCache : ResourceManager, IResourceCacheInt
+         try
+         {
+             var dependencies = IoCManager.Instance!;
++            var start = Stopwatch.GetTimestamp();
+             resource.Load(dependencies, path);
++            TrackLoadTime(typeof(T), path, start);
+             cache.Resources[path] = resource;
+             return resource;
+         }
+@@ -81,7 +84,9 @@ internal sealed partial class ResourceCache : ResourceManager, IResourceCacheInt
+         try
+         {
+             var dependencies = IoCManager.Instance!;
++            var start = Stopwatch.GetTimestamp();
+             _resource.Load(dependencies, path);
++            TrackLoadTime(typeof(T), path, start);
+             resource = _resource;
+             cache.Resources[path] = resource;
+             return true;
+@@ -100,6 +105,19 @@ internal sealed partial class ResourceCache : ResourceManager, IResourceCacheInt
+         }
+     }
+ 
++    /// <summary>
++    ///     Logs a resource load that took long enough to be felt as a hitch. On-demand RSI loading
++    ///     is the usual suspect on phones while walking.
++    /// </summary>
++    private void TrackLoadTime(Type type, ResPath path, long startTimestamp)
++    {
++        var elapsedMs = (Stopwatch.GetTimestamp() - startTimestamp) * 1000.0 / Stopwatch.Frequency;
++        if (elapsedMs < 40)
++            return;
++
++        Sawmill.Warning($"slow {type.Name} load '{path}' took {elapsedMs:F0}ms");
++    }
++
+     public bool TryGetResource(AudioStream stream, [NotNullWhen(true)] out AudioResource? resource)
+     {
+         resource = new AudioResource(stream);
 diff --git a/Robust.Client/Robust.Client.csproj b/Robust.Client/Robust.Client.csproj
 index a69bfe239..421af2cc0 100644
 --- a/Robust.Client/Robust.Client.csproj
@@ -7797,10 +7849,10 @@ index 5f013985a..a18286805 100644
              deps.Register<IParallelManager, ParallelManager>();
              deps.Register<IParallelManagerInternal, ParallelManager>();
 diff --git a/Robust.Shared/Timing/GameLoop.cs b/Robust.Shared/Timing/GameLoop.cs
-index b25383b97..cc27c58fe 100644
+index b25383b97..39bb128a2 100644
 --- a/Robust.Shared/Timing/GameLoop.cs
 +++ b/Robust.Shared/Timing/GameLoop.cs
-@@ -112,6 +112,16 @@ namespace Robust.Shared.Timing
+@@ -112,6 +112,21 @@ namespace Robust.Shared.Timing
  
          private readonly PrecisionSleep _precisionSleep;
  
@@ -7814,10 +7866,15 @@ index b25383b97..cc27c58fe 100644
 +        private int _perfLogGc0;
 +        private int _lastGc0;
 +
++        // Frame spike diagnostics: a hitch is logged with its phase breakdown so it can be traced
++        // back to GC, simulation or rendering. At most one line per second.
++        private TimeSpan _lastSpikeLog;
++        private long _spikeCount;
++
  #if EXCEPTION_TOLERANCE
          private int _tickExceptions;
  
-@@ -131,6 +141,7 @@ namespace Robust.Shared.Timing
+@@ -131,6 +146,7 @@ namespace Robust.Shared.Timing
              _sawmill = sawmill;
  
              _precisionSleep = options.Precise ? PrecisionSleep.Create() : new PrecisionSleepUniversal();
@@ -7825,7 +7882,7 @@ index b25383b97..cc27c58fe 100644
          }
  
          /// <summary>
-@@ -205,6 +216,9 @@ namespace Robust.Shared.Timing
+@@ -205,6 +221,9 @@ namespace Robust.Shared.Timing
                  _timing.InSimulation = true;
                  var tickPeriod = _timing.CalcAdjustedTickPeriod();
  
@@ -7835,7 +7892,7 @@ index b25383b97..cc27c58fe 100644
                  using (_prof.Group("Ticks"))
                  {
                      var countTicksRan = 0;
-@@ -280,6 +294,8 @@ namespace Robust.Shared.Timing
+@@ -280,6 +299,8 @@ namespace Robust.Shared.Timing
                      _prof.WriteValue("Tick count", ProfData.Int32(countTicksRan));
                  }
  
@@ -7844,7 +7901,7 @@ index b25383b97..cc27c58fe 100644
                  // if not paused, save how close to the next tick we are so interpolation works
                  if (!_timing.Paused)
                      _timing.TickRemainder = accumulator / _timing.TimeScale;
-@@ -295,7 +311,9 @@ namespace Robust.Shared.Timing
+@@ -295,7 +316,9 @@ namespace Robust.Shared.Timing
                  {
                      using var _ = _prof.Group("Update");
  
@@ -7854,7 +7911,7 @@ index b25383b97..cc27c58fe 100644
                  }
  #if EXCEPTION_TOLERANCE
                  catch (Exception exp)
-@@ -312,7 +330,9 @@ namespace Robust.Shared.Timing
+@@ -312,7 +335,9 @@ namespace Robust.Shared.Timing
                  {
                      using (_prof.Frame("Render"))
                      {
@@ -7864,14 +7921,38 @@ index b25383b97..cc27c58fe 100644
                      }
                  }
  #if EXCEPTION_TOLERANCE
-@@ -377,15 +397,60 @@ namespace Robust.Shared.Timing
+@@ -377,15 +402,84 @@ namespace Robust.Shared.Timing
                  }
  
                  GameLoopEventSource.Log.SleepStop();
 +
 +                AccumulatePerfStats(perfTickMs, perfUpdateMs, perfRenderMs);
++                LogFrameSpike(perfTickMs, perfUpdateMs, perfRenderMs);
              }
          }
++
++        /// <summary>
++        ///     Logs hitches (a frame that took far longer than a normal one) with the time spent in
++        ///     each phase and the GC counters, so a freeze can be attributed instead of guessed.
++        /// </summary>
++        private void LogFrameSpike(double tickMs, double updateMs, double renderMs)
++        {
++            var frameTime = _timing.RealFrameTime;
++            if (frameTime.TotalMilliseconds < 120)
++                return;
++
++            _spikeCount++;
++
++            if (_timing.RealTime - _lastSpikeLog < TimeSpan.FromSeconds(1))
++                return;
++
++            _lastSpikeLog = _timing.RealTime;
++            _sawmill.Warning(
++                $"frame spike {frameTime.TotalMilliseconds:F0}ms " +
++                $"(tick {tickMs:F1}, update {updateMs:F1}, render {renderMs:F1}, " +
++                $"gc0 {GC.CollectionCount(0)}, gc1 {GC.CollectionCount(1)}, gc2 {GC.CollectionCount(2)}, " +
++                $"heap {GC.GetTotalMemory(false) / (1024 * 1024)}MB, total spikes {_spikeCount})");
++        }
 +
 +        /// <summary>
 +        ///     Collects the per-frame phase timings and logs a summary once per <c>perf.log_interval</c> seconds.

@@ -291,6 +291,28 @@ Native AOT is the whole difference: it costs ~4.5 minutes and ~90 MB of APK, and
 speed, so iteration builds skip it with `--fast`. `-j N` overrides the parallelism, `--install` runs
 `adb install -r` afterwards.
 
+## Diagnosing freezes
+
+The client logs two kinds of diagnostic lines (both cheap, always on):
+
+- `frame spike 250ms (tick 12.1, update 1.4, render 236.4, gc0 12, gc1 0, gc2 0, heap 342MB, total spikes 3)`
+  - `GameLoop.LogFrameSpike` logs any frame longer than 120 ms, at most once per second, with the
+  phase breakdown. If the time sits in `render`, it is GPU/upload work; in `tick`/`update`, it is
+  simulation or managed allocations; a rising `gc2` with the heap near the limit points at a major GC.
+- `slow RSIResource load 'Textures/...rsi' took 87ms`
+  - `ResourceCache.TrackLoadTime` logs resource loads over 40 ms. On phones the RSI/sprite/texture
+  preloading cvars are off (`res.rsipreloadingenabled`, `res.spritepreloadingenabled`,
+  `res.texturepreloadingenabled`), so walking into new areas loads PNGs and uploads atlas textures
+  on the main thread - a classic source of periodic hitches.
+
+Reproduce with the phone connected:
+
+```
+adb logcat -c
+# walk around in game for a minute
+adb logcat -d | grep -E "frame spike|slow .* load" | tail -n 40
+```
+
 ## Known traps
 
 - `/mnt/B/java21` is actually OpenJDK 17. It built the simple APK; if the full build demands JDK 21 features, install a real JDK 21 under `/mnt/B`.

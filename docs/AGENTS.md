@@ -68,6 +68,9 @@ https://github.com/SolomonNumb1/space-station-14-mobile (local clone: `mobile-re
   files are stored without re-deflating. Verified on device: 6849 files downloaded, mounted, reached
   InGame without any game folder; the store itself has a desktop test suite. The status host no
   longer crashes when a client cancels a download (broken pipe).
+- Freeze diagnostics: `GameLoop.LogFrameSpike` logs every frame >120ms with tick/update/render split
+  and GC counters; `ResourceCache.TrackLoadTime` logs resource loads >40ms. On phones the RSI/sprite/
+  texture preload cvars are disabled, so walking loads PNGs on the main thread (hitch suspect).
 - Server console: `server-local/start-console.sh` starts the LAN server with a FIFO console, e.g.
   `echo "power_restore" > server-local/console.fifo`. `power_restore` (admin, Debug flag) charges all
   batteries and switches every APC breaker back on - used to light up Saltern's station.
