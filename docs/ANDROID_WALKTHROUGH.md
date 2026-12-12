@@ -258,15 +258,23 @@ Two more fixes in the same area:
   shortcut). A fork can run the same engine version with different resources, and the APK's bundled
   pack would then be wrong.
 
-The store and the zip assembly are Android-free and covered by a desktop test
-(`build-tmp/contentstore-test`, not shipped): blob accounting, duplicate suppression, byte-exact zip
-round trip, 80/20 reuse across two builds, garbage collection (versions, blobs and stale zips) and a
-7000 entry real-manifest scale run (2000 files assembled in 29 ms).
+The store and the zip assembly are Android-free and covered by `tests/ContentStore.Tests` in the
+repository (`dotnet run --project tests/ContentStore.Tests`): blob accounting, duplicate suppression,
+byte-exact zip round trip, version metadata, 80/20 reuse across two builds, garbage collection
+(versions, blobs and stale zips), edge cases (empty/truncated blob, `.tmp` leftovers, zero byte files,
+unicode paths, missing blob), compression policy and a 7000 entry manifest scale run (2000 files
+assembled in ~30 ms).
 
 Device verification (2026-12-12, Redmi 9): direct connect to the LAN server with ACZ enabled (engine
-298, so no engine download) -> `Content update: reusing 781 files, downloading 6069` -> the cache zip
-was written -> the client mounted it and reached InGame (`Mount zip = .../9EC8...zip`, `RunLevel
-InGame`, FPS 21). No game folder was involved.
+298, so no engine download). After the store rewrite the launcher logged
+`Content update: 0 files from the shared store, downloading 6850` (first run, empty store), assembled
+`content_cache/CD75...zip` and the client reached InGame. The second connect to the same server
+launched straight from the assembled zip. No game folder was involved.
+
+Also fixed on the server side: `StatusHost.Acz` wrote the manifest/download streams without any error
+handling, so cancelling a download from the launcher (or suspending the app) killed the whole server
+with an unhandled `HttpListenerException: Broken pipe`. The manifest copy and the download stream are
+now wrapped like the other responses.
 
 Also fixed while testing: `StatusHost.RespondAsync` crashed the whole server with an unhandled
 `HttpListenerException: Broken pipe` when a client cancelled a download mid-response. String, byte

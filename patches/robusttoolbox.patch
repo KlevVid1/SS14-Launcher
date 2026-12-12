@@ -4120,6 +4120,54 @@ index b123184b3..c4a80ddc5 100644
          /// <summary>
          ///     Whether content sandboxing will be enabled & enforced.
          /// </summary>
+diff --git a/Robust.Server/ServerStatus/StatusHost.Acz.cs b/Robust.Server/ServerStatus/StatusHost.Acz.cs
+index dbb30ec0e..ebe0c39f6 100644
+--- a/Robust.Server/ServerStatus/StatusHost.Acz.cs
++++ b/Robust.Server/ServerStatus/StatusHost.Acz.cs
+@@ -106,7 +106,15 @@ namespace Robust.Server.ServerStatus
+                     await using var stream = await context.RespondStreamAsync();
+                     await using var decompressStream = new ZStdDecompressStream(ms);
+ 
+-                    await decompressStream.CopyToAsync(stream);
++                    try
++                    {
++                        await decompressStream.CopyToAsync(stream);
++                    }
++                    catch (Exception e) when (e is IOException or HttpListenerException or ObjectDisposedException)
++                    {
++                        // Client went away mid-manifest.
++                        return true;
++                    }
+                 }
+                 else
+                 {
+@@ -267,9 +275,11 @@ namespace Robust.Server.ServerStatus
+ 
+             var fileHeader = new byte[fileHeaderSize];
+ 
+-            await using (outStream)
++            try
+             {
+-                var streamHeader = new byte[4];
++                await using (outStream)
++                {
++                    var streamHeader = new byte[4];
+                 DownloadStreamHeaderFlags streamHeaderFlags = 0;
+                 if (preCompressed)
+                     streamHeaderFlags |= DownloadStreamHeaderFlags.PreCompressed;
+@@ -300,6 +310,12 @@ namespace Robust.Server.ServerStatus
+ 
+                     offset += 4;
+                 }
++                }
++            }
++            catch (Exception e) when (e is IOException or HttpListenerException or ObjectDisposedException)
++            {
++                // The launcher cancelled the download (or the app was suspended): nothing to do.
++                return true;
+             }
+ 
+             return true;
 diff --git a/Robust.Server/ServerStatus/StatusHost.cs b/Robust.Server/ServerStatus/StatusHost.cs
 index 402905555..7f5723a0f 100644
 --- a/Robust.Server/ServerStatus/StatusHost.cs

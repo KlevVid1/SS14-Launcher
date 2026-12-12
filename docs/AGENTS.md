@@ -68,6 +68,10 @@ https://github.com/SolomonNumb1/space-station-14-mobile (local clone: `mobile-re
   files are stored without re-deflating. Verified on device: 6849 files downloaded, mounted, reached
   InGame without any game folder; the store itself has a desktop test suite. The status host no
   longer crashes when a client cancels a download (broken pipe).
+- Content store tests: `tests/ContentStore.Tests` (desktop, no device) covers `ContentBlobStore` +
+  `ContentZipAssembler`: accounting, dedup, byte-exact zip round trip, version metadata, 80/20 reuse,
+  GC (versions/blobs/stale zips), edge cases (empty blob, .tmp leftovers, zero bytes, unicode paths),
+  compression policy and a 7000 entry manifest scale run. Run: `dotnet run --project tests/ContentStore.Tests`.
 - Freeze diagnostics: `GameLoop.LogFrameSpike` logs every frame >120ms with tick/update/render split
   and GC counters; `ResourceCache.TrackLoadTime` logs resource loads >40ms. Walking freezes were RSI
   PNG decoding on the main thread (computers.rsi 178ms); `RsiLoading.LoadImages` now reads bytes
