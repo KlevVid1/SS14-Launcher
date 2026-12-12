@@ -1740,6 +1740,13 @@ public sealed partial class LauncherActivity : Activity
             v => MainActivity.LaunchCVars["light.roof_overlay"] = v ? "true" : "false");
 
         AddToggleCard(
+            GetString(Resource.String.launcher_perf_lighting),
+            GetString(Resource.String.launcher_perf_lighting_hint),
+            "lighting_enabled",
+            true,
+            v => MainActivity.LaunchCVars["light.enabled"] = v ? "true" : "false");
+
+        AddToggleCard(
             GetString(Resource.String.launcher_perf_log),
             GetString(Resource.String.launcher_perf_log_hint),
             "perf_logging",
@@ -3353,6 +3360,7 @@ public sealed partial class LauncherActivity : Activity
         intent.PutExtra("graphics_profile", gfxProfile);
         intent.PutExtra("cvar_raw_light.sun_shadows", prefs.GetBoolean("sun_shadows", false) ? "true" : "false");
         intent.PutExtra("cvar_raw_light.roof_overlay", prefs.GetBoolean("roof_overlay", true) ? "true" : "false");
+        intent.PutExtra("cvar_raw_light.enabled", prefs.GetBoolean("lighting_enabled", true) ? "true" : "false");
         intent.PutExtra("cvar_raw_viewport.display_scale", prefs.GetString("camera_zoom", "1.0") ?? "1.0");
         if (prefs.GetBoolean("perf_logging", false))
             intent.PutExtra("cvar_raw_perf.log_interval", "5");

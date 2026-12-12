@@ -51,11 +51,14 @@ https://github.com/SolomonNumb1/space-station-14-mobile (local clone: `mobile-re
   (`viewport.display_scale`) and a frame-timing log; GС heap limit is 512m on 2.8 GB devices because
   the phone swaps otherwise. Details in `ANDROID_WALKTHROUGH.md`.
 - Downloaded engine versions (foreign servers): `EnginePatcher` rewrites the engine on device with
-  Mono.Cecil - `Robust.Client.dll` so `UserInterfaceManager.TouchFinger` calls `EngineTouchBridge`
-  (reflection-based, version tolerant) and `Robust.Shared.dll` so `Eye.GetViewMatrix*` multiply the
-  render scale by `EngineZoomBridge.Factor` (fed through `SS14_ZOOM`, since a foreign engine has no
-  our cvars). Cached as `<engine dir>-p2`; per-patch fallback to the stock engine if a signature does
-  not match. Content-side patches (roof/zoom/light cvars) cannot be applied that way - they come from
+  Mono.Cecil and four patches (cached as `<engine dir>-p3`, each verified by re-reading the assembly):
+  touch (`TouchFinger` -> `EngineTouchBridge`, reflection based), lighting gate
+  (`DrawLightsAndFov` -> `EngineGfxBridge.LightsDisabled`), frame hook (`Clyde.Render` ->
+  `EngineFrameBridge.OnFrame`) and camera zoom (`Eye.GetViewMatrix*` -> `EngineZoomBridge`). Settings
+  reach a foreign engine through env vars (`SS14_ZOOM`, `SS14_LIGHTS`, `SS14_PERF`) because it has none
+  of our cvars. On Android Cecil has no framework assemblies, so `DropUnresolvableConstants` removes
+  default parameter values whose enum type cannot be resolved (stub creation throws there).
+  Verified on device with a real downloaded 266.0.0 engine. Content-side patches (roof/zoom/light cvars) cannot be applied that way - they come from
   the server's `client.zip` on foreign versions. See `ANDROID_WALKTHROUGH.md`.
 - Server console: `server-local/start-console.sh` starts the LAN server with a FIFO console, e.g.
   `echo "power_restore" > server-local/console.fifo`. `power_restore` (admin, Debug flag) charges all

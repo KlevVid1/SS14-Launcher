@@ -834,13 +834,28 @@ namespace Content.Android
                     }
                 }
 
-                // A downloaded (foreign) engine has none of our cvars, so the camera zoom is handed
-                // to it through the environment and applied by the patched Eye matrices.
+                // A downloaded (foreign) engine has none of our cvars, so the graphics settings are
+                // handed to it through the environment and applied by the patched engine methods.
                 if (LaunchCVars.TryGetValue("viewport.display_scale", out var zoomValue) &&
                     !string.IsNullOrWhiteSpace(zoomValue))
                 {
                     System.Environment.SetEnvironmentVariable("SS14_ZOOM", zoomValue);
                     global::Android.Util.Log.Info("SS14Launch", $"[Main] Engine zoom: {zoomValue}");
+                }
+
+                if (LaunchCVars.TryGetValue("light.enabled", out var lightValue) &&
+                    !string.IsNullOrWhiteSpace(lightValue))
+                {
+                    System.Environment.SetEnvironmentVariable("SS14_LIGHTS", lightValue);
+                    global::Android.Util.Log.Info("SS14Launch", $"[Main] Engine lighting enabled: {lightValue}");
+                }
+
+                if (LaunchCVars.TryGetValue("perf.log_interval", out var perfValue) &&
+                    !string.IsNullOrWhiteSpace(perfValue))
+                {
+                    System.Environment.SetEnvironmentVariable("SS14_PERF", perfValue);
+                    System.Environment.SetEnvironmentVariable("SS14_PERF_INTERVAL", perfValue);
+                    global::Android.Util.Log.Info("SS14Launch", $"[Main] Engine frame log interval: {perfValue}");
                 }
             }
             catch (Exception ex)

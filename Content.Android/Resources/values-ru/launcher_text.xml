@@ -176,4 +176,6 @@
     <string name="launcher_perf_camera_hint">Приближение рисует меньше тайлов и спрайтов — это самый большой прирост FPS на телефоне.</string>
     <string name="launcher_perf_log">Лог таймингов кадра</string>
     <string name="launcher_perf_log_hint">Пишет в logcat разбивку кадра (tick/update/render) раз в 5 секунд. Для отчётов о проблемах.</string>
+    <string name="launcher_perf_lighting">Освещение</string>
+    <string name="launcher_perf_lighting_hint">Полное затенение или выключено ради большого прироста FPS. Без света пропадают темнота и конус обзора — это преимущество в игре, для обычных раундов лучше оставить включённым.</string>
 </resources>

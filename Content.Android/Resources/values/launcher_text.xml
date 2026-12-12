@@ -176,4 +176,6 @@
     <string name="launcher_perf_camera_hint">Zooming in draws fewer tiles and sprites, which is the biggest frame rate win on a phone.</string>
     <string name="launcher_perf_log">Log Frame Timings</string>
     <string name="launcher_perf_log_hint">Writes a per-second tick/update/render breakdown to logcat. For bug reports.</string>
+    <string name="launcher_perf_lighting">Lighting</string>
+    <string name="launcher_perf_lighting_hint">Full shading, or off for a large frame rate win. Off removes darkness and the field of view cone, so it is a gameplay advantage - best kept on for real rounds.</string>
 </resources>

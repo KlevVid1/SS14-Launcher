@@ -20,6 +20,10 @@ namespace Content.Android;
 ///     <list type="bullet">
 ///         <item><c>Robust.Client</c>: <c>UserInterfaceManager.TouchFinger</c> calls
 ///             <see cref="EngineTouchBridge"/> (touch feeds the game UI and world).</item>
+///         <item><c>Robust.Client</c>: <c>Clyde.DrawLightsAndFov</c> returns early when
+///             <see cref="EngineGfxBridge.LightsDisabled"/> (cheap "lighting off" option).</item>
+///         <item><c>Robust.Client</c>: <c>Clyde.Render</c> calls <see cref="EngineFrameBridge.OnFrame"/>
+///             once per frame (FPS logging).</item>
 ///         <item><c>Robust.Shared</c>: <c>Eye.GetViewMatrix*</c> multiply the render scale by
 ///             <see cref="EngineZoomBridge"/>.Factor (camera zoom, fewer visible tiles).</item>
 ///     </list>
@@ -33,7 +37,7 @@ public static class EnginePatcher
     /// <summary>
     ///     Bump when the injected code changes so cached patched engines are rebuilt.
     /// </summary>
-    public const string PatchVersion = "2";
+    public const string PatchVersion = "3";
 
     private const string ClientAssembly = "Robust.Client.dll";
     private const string SharedAssembly = "Robust.Shared.dll";
@@ -86,6 +90,67 @@ public static class EnginePatcher
         ///     exist inside the APK (OpenTK's OpenGL bindings, framework assemblies, ...) have no file
         ///     next to the engine, so pre-fill the stubs with the referenced type names.
         /// </summary>
+        /// <summary>
+        ///     Cecil resolves the type of a constant when it writes default parameter values. On
+        ///     Android the referenced framework assemblies are not on disk, so any constant whose
+        ///     type cannot be resolved is dropped instead: default values are only used by the
+        ///     compiler at call sites, the IL of existing calls is unaffected.
+        /// </summary>
+        public static void DropUnresolvableConstants(ModuleDefinition module)
+        {
+            foreach (var type in AllTypes(module))
+            {
+                foreach (var field in type.Fields)
+                {
+                    if (field.HasConstant && !CanResolve(field.FieldType))
+                        field.HasConstant = false;
+                }
+
+                foreach (var method in type.Methods)
+                {
+                    if (!method.HasParameters)
+                        continue;
+
+                    foreach (var parameter in method.Parameters)
+                    {
+                        if (parameter.HasConstant && !CanResolve(parameter.ParameterType))
+                            parameter.HasConstant = false;
+                    }
+                }
+            }
+        }
+
+        private static bool CanResolve(TypeReference reference)
+        {
+            try
+            {
+                return reference.Resolve() != null;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static IEnumerable<TypeDefinition> AllTypes(ModuleDefinition module)
+        {
+            foreach (var type in module.Types)
+            {
+                foreach (var nested in Walk(type))
+                    yield return nested;
+            }
+
+            static IEnumerable<TypeDefinition> Walk(TypeDefinition type)
+            {
+                yield return type;
+                foreach (var nested in type.NestedTypes)
+                {
+                    foreach (var inner in Walk(nested))
+                        yield return inner;
+                }
+            }
+        }
+
         public void PrepareStubs(ModuleDefinition module)
         {
             foreach (var reference in module.GetTypeReferences())
@@ -124,32 +189,45 @@ public static class EnginePatcher
 
         private static void AddStubType(AssemblyDefinition stub, TypeReference reference)
         {
-            var module = stub.MainModule;
-            var parent = reference.DeclaringType;
-
-            if (parent != null)
+            try
             {
-                AddStubType(stub, parent);
-                var parentDef = FindNested(module, parent.FullName);
-                if (parentDef != null && parentDef.NestedTypes.All(t => t.Name != reference.Name))
+                var module = stub.MainModule;
+                var name = reference.Name;
+                if (string.IsNullOrEmpty(name))
+                    return;
+
+                var ns = reference.Namespace ?? string.Empty;
+                var parent = reference.DeclaringType;
+
+                if (parent != null)
                 {
-                    var nested = new TypeDefinition(reference.Namespace, reference.Name,
-                        Mono.Cecil.TypeAttributes.NestedPublic | Mono.Cecil.TypeAttributes.Sealed,
-                        module.TypeSystem.Object);
-                    parentDef.NestedTypes.Add(nested);
+                    AddStubType(stub, parent);
+                    var parentName = parent.FullName;
+                    var parentDef = parentName == null ? null : FindNested(module, parentName);
+                    if (parentDef != null && parentDef.NestedTypes.All(t => t.Name != name))
+                    {
+                        parentDef.NestedTypes.Add(new TypeDefinition(ns, name,
+                            Mono.Cecil.TypeAttributes.NestedPublic | Mono.Cecil.TypeAttributes.Sealed,
+                            null));
+                    }
+
+                    return;
                 }
 
-                return;
+                var fullName = reference.FullName;
+                if (fullName != null && module.GetType(fullName) != null)
+                    return;
+
+                // Enum-ness is what Cecil checks for constants; everything else only has to exist.
+                module.Types.Add(new TypeDefinition(ns, name,
+                    Mono.Cecil.TypeAttributes.Public | Mono.Cecil.TypeAttributes.Sealed,
+                    null));
             }
-
-            if (module.GetType(reference.FullName) != null)
-                return;
-
-            // Enum-ness is what Cecil checks for constants; everything else only has to exist.
-            var type = new TypeDefinition(reference.Namespace, reference.Name,
-                Mono.Cecil.TypeAttributes.Public | Mono.Cecil.TypeAttributes.Sealed,
-                module.TypeSystem.Object);
-            module.Types.Add(type);
+            catch
+            {
+                // A missing stub only means some constant of an external type keeps its default;
+                // never fail the whole patch because of it.
+            }
         }
 
         private static TypeDefinition? FindNested(ModuleDefinition module, string fullName)
@@ -230,7 +308,6 @@ public static class EnginePatcher
                 Path.Combine(patchedDir, ClientAssembly),
                 hostAssembly,
                 PatchClientModule,
-                "touch",
                 applied,
                 log);
 
@@ -239,7 +316,6 @@ public static class EnginePatcher
                 Path.Combine(patchedDir, SharedAssembly),
                 hostAssembly,
                 PatchSharedModule,
-                "zoom",
                 applied,
                 log);
 
@@ -265,8 +341,7 @@ public static class EnginePatcher
         string source,
         string target,
         AssemblyName host,
-        Func<ModuleDefinition, AssemblyName, Action<string>?, bool> patch,
-        string label,
+        Func<ModuleDefinition, AssemblyName, List<string>, Action<string>?, bool> patch,
         List<string> applied,
         Action<string>? log)
     {
@@ -277,6 +352,7 @@ public static class EnginePatcher
         }
 
         var resolver = new TolerantResolver(Path.GetDirectoryName(source), AppContext.BaseDirectory);
+        var labels = new List<string>();
 
         try
         {
@@ -287,18 +363,20 @@ public static class EnginePatcher
             });
 
             resolver.PrepareStubs(module);
+            TolerantResolver.DropUnresolvableConstants(module);
 
-            if (!patch(module, host, log))
+            if (!patch(module, host, labels, log))
             {
                 File.Copy(source, target, overwrite: true);
                 return;
             }
 
+            log?.Invoke($"[EnginePatcher] {Path.GetFileName(source)}: writing {labels.Count} patch(es)");
             module.Write(target);
         }
         catch (Exception e)
         {
-            log?.Invoke($"[EnginePatcher] {Path.GetFileName(source)} patch failed: {e.Message}");
+            log?.Invoke($"[EnginePatcher] {Path.GetFileName(source)} patch failed: {e}");
             File.Copy(source, target, overwrite: true);
             return;
         }
@@ -307,16 +385,27 @@ public static class EnginePatcher
             resolver.Dispose();
         }
 
-        if (Verify(target, host.Name ?? "Content.Android", label, log))
-            applied.Add(label);
+        if (Verify(target, host.Name ?? "Content.Android", labels, log))
+            applied.AddRange(labels);
         else
             File.Copy(source, target, overwrite: true);
     }
 
-    #region Robust.Client: touch
+    #region Robust.Client: touch, lighting, frame hook
 
-    private static bool PatchClientModule(ModuleDefinition module, AssemblyName host, Action<string>? log)
-        => PatchTouchFinger(module, host, log);
+    private static bool PatchClientModule(ModuleDefinition module, AssemblyName host, List<string> applied, Action<string>? log)
+    {
+        if (PatchTouchFinger(module, host, log))
+            applied.Add("touch");
+
+        if (PatchClydeLighting(module, host, log))
+            applied.Add("lights");
+
+        if (PatchClydeFrameHook(module, host, log))
+            applied.Add("frames");
+
+        return applied.Count > 0;
+    }
 
     private static bool PatchTouchFinger(ModuleDefinition module, AssemblyName host, Action<string>? log)
     {
@@ -353,9 +442,8 @@ public static class EnginePatcher
             return false;
         }
 
-        var bridgeMethod = CreateBridgeMethod(module, host, nameof(EngineTouchBridge), "Handle", 2);
-        if (bridgeMethod == null)
-            return false;
+        var bridgeMethod = BridgeMethod(module, host, nameof(EngineTouchBridge), "Handle",
+            module.TypeSystem.Void, module.TypeSystem.Object, module.TypeSystem.Object);
 
         var body = touchFinger.Body;
         body.Instructions.Clear();
@@ -374,12 +462,70 @@ public static class EnginePatcher
         return true;
     }
 
+    private static bool PatchClydeLighting(ModuleDefinition module, AssemblyName host, Action<string>? log)
+    {
+        var clyde = module.GetType("Robust.Client.Graphics.Clyde.Clyde");
+        var method = clyde?.Methods.FirstOrDefault(m =>
+            m.Name == "DrawLightsAndFov" && m.HasBody && m.Parameters.Count == 4);
+
+        if (method == null)
+        {
+            log?.Invoke("[EnginePatcher] Clyde.DrawLightsAndFov not found");
+            return false;
+        }
+
+        var getter = BridgeMethod(module, host, nameof(EngineGfxBridge), "LightsDisabled",
+            module.TypeSystem.Boolean);
+
+        var il = method.Body.GetILProcessor();
+        var first = method.Body.Instructions[0];
+
+        // if (EngineGfxBridge.LightsDisabled()) return;
+        il.InsertBefore(first, il.Create(OpCodes.Call, getter));
+        il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
+        il.InsertBefore(first, il.Create(OpCodes.Ret));
+
+        method.Body.MaxStackSize = Math.Max(method.Body.MaxStackSize, 1);
+
+        log?.Invoke("[EnginePatcher] patched Clyde.DrawLightsAndFov (lighting gate)");
+        return true;
+    }
+
+    private static bool PatchClydeFrameHook(ModuleDefinition module, AssemblyName host, Action<string>? log)
+    {
+        var clyde = module.GetType("Robust.Client.Graphics.Clyde.Clyde");
+        var render = clyde?.Methods.FirstOrDefault(m =>
+            m.Name == "Render" && m.HasBody && m.Parameters.Count == 0);
+
+        if (render == null)
+        {
+            log?.Invoke("[EnginePatcher] Clyde.Render not found");
+            return false;
+        }
+
+        var onFrame = BridgeMethod(module, host, nameof(EngineFrameBridge), "OnFrame",
+            module.TypeSystem.Void);
+
+        var il = render.Body.GetILProcessor();
+        var first = render.Body.Instructions[0];
+
+        il.InsertBefore(first, il.Create(OpCodes.Call, onFrame));
+
+        log?.Invoke("[EnginePatcher] patched Clyde.Render (frame hook)");
+        return true;
+    }
+
     #endregion
 
     #region Robust.Shared: camera zoom
 
-    private static bool PatchSharedModule(ModuleDefinition module, AssemblyName host, Action<string>? log)
-        => PatchEyeZoom(module, host, log);
+    private static bool PatchSharedModule(ModuleDefinition module, AssemblyName host, List<string> applied, Action<string>? log)
+    {
+        if (PatchEyeZoom(module, host, log))
+            applied.Add("zoom");
+
+        return applied.Count > 0;
+    }
 
     private static bool PatchEyeZoom(ModuleDefinition module, AssemblyName host, Action<string>? log)
     {
@@ -390,9 +536,8 @@ public static class EnginePatcher
             return false;
         }
 
-        var bridgeMethod = CreateBridgeMethod(module, host, nameof(EngineZoomBridge), "Scale", 1);
-        if (bridgeMethod == null)
-            return false;
+        var vector = new TypeReference("System.Numerics", "Vector2", module, module.TypeSystem.CoreLibrary);
+        var bridgeMethod = BridgeMethod(module, host, nameof(EngineZoomBridge), "Scale", vector, vector);
 
         var patched = 0;
 
@@ -432,12 +577,13 @@ public static class EnginePatcher
 
     #endregion
 
-    private static MethodReference? CreateBridgeMethod(
+    private static MethodReference BridgeMethod(
         ModuleDefinition module,
         AssemblyName host,
         string typeName,
         string methodName,
-        int parameters)
+        TypeReference returnType,
+        params TypeReference[] parameters)
     {
         var hostReference = module.AssemblyReferences.FirstOrDefault(r => r.Name == host.Name);
         if (hostReference == null)
@@ -447,21 +593,12 @@ public static class EnginePatcher
         }
 
         var type = new TypeReference("Content.Android", typeName, module, hostReference);
+        var method = new MethodReference(methodName, returnType, type) { HasThis = false };
 
-        if (parameters == 1)
-        {
-            // Vector2 Scale(Vector2)
-            var vector = new TypeReference("System.Numerics", "Vector2", module, module.TypeSystem.CoreLibrary);
-            var method = new MethodReference(methodName, vector, type) { HasThis = false };
-            method.Parameters.Add(new ParameterDefinition("renderScale", Mono.Cecil.ParameterAttributes.None, vector));
-            return method;
-        }
+        for (var i = 0; i < parameters.Length; i++)
+            method.Parameters.Add(new ParameterDefinition($"arg{i}", Mono.Cecil.ParameterAttributes.None, parameters[i]));
 
-        // void Handle(object, object)
-        var bridge = new MethodReference(methodName, module.TypeSystem.Void, type) { HasThis = false };
-        bridge.Parameters.Add(new ParameterDefinition("uiManager", Mono.Cecil.ParameterAttributes.None, module.TypeSystem.Object));
-        bridge.Parameters.Add(new ParameterDefinition("finger", Mono.Cecil.ParameterAttributes.None, module.TypeSystem.Object));
-        return bridge;
+        return method;
     }
 
     private static void CleanUp(string dir)
@@ -477,7 +614,7 @@ public static class EnginePatcher
         }
     }
 
-    private static bool Verify(string path, string hostAssemblyName, string label, Action<string>? log)
+    private static bool Verify(string path, string hostAssemblyName, List<string> labels, Action<string>? log)
     {
         try
         {
@@ -489,7 +626,48 @@ public static class EnginePatcher
                 AssemblyResolver = resolver,
             });
 
-            if (label == "zoom")
+            foreach (var label in labels)
+            {
+                if (!VerifyOne(module, label, hostAssemblyName, log))
+                    return false;
+            }
+
+            log?.Invoke($"[EnginePatcher] verification ok ({string.Join(", ", labels)})");
+            return true;
+        }
+        catch (Exception e)
+        {
+            log?.Invoke($"[EnginePatcher] verification failed: {e.Message}");
+            return false;
+        }
+    }
+
+    private static bool VerifyOne(ModuleDefinition module, string label, string hostAssemblyName, Action<string>? log)
+    {
+        switch (label)
+        {
+            case "touch":
+            {
+                var method = module.GetType("Robust.Client.UserInterface.UserInterfaceManager")?
+                    .Methods.FirstOrDefault(m => m.Name == "TouchFinger");
+                return CallsBridge(method, nameof(EngineTouchBridge), "Handle", hostAssemblyName, log);
+            }
+
+            case "lights":
+            {
+                var method = module.GetType("Robust.Client.Graphics.Clyde.Clyde")?
+                    .Methods.FirstOrDefault(m => m.Name == "DrawLightsAndFov");
+                return CallsBridge(method, nameof(EngineGfxBridge), "LightsDisabled", hostAssemblyName, log);
+            }
+
+            case "frames":
+            {
+                var method = module.GetType("Robust.Client.Graphics.Clyde.Clyde")?
+                    .Methods.FirstOrDefault(m => m.Name == "Render" && m.Parameters.Count == 0);
+                return CallsBridge(method, nameof(EngineFrameBridge), "OnFrame", hostAssemblyName, log);
+            }
+
+            case "zoom":
             {
                 var eye = module.GetType("Robust.Shared.Graphics.Eye");
                 if (eye == null)
@@ -498,52 +676,42 @@ public static class EnginePatcher
                 foreach (var name in new[] { "GetViewMatrix", "GetViewMatrixInv", "GetViewMatrixNoOffset" })
                 {
                     var method = eye.Methods.FirstOrDefault(m => m.Name == name && m.HasBody);
-                    if (method == null)
-                        return false;
-
-                    var patched = method.Body.Instructions.Any(i =>
-                        i.OpCode == OpCodes.Call &&
-                        i.Operand is MethodReference reference &&
-                        reference.DeclaringType.Name == nameof(EngineZoomBridge) &&
-                        reference.Name == "Scale");
-
-                    if (!patched)
+                    if (method == null ||
+                        !method.Body.Instructions.Any(i =>
+                            i.OpCode == OpCodes.Call &&
+                            i.Operand is MethodReference reference &&
+                            reference.DeclaringType.Name == nameof(EngineZoomBridge) &&
+                            reference.Name == "Scale"))
                     {
                         log?.Invoke($"[EnginePatcher] verification: Eye.{name} is not patched");
                         return false;
                     }
                 }
 
-                log?.Invoke("[EnginePatcher] verification ok (zoom)");
                 return true;
             }
 
-            var touch = module.GetType("Robust.Client.UserInterface.UserInterfaceManager")?
-                .Methods.FirstOrDefault(m => m.Name == "TouchFinger");
-
-            if (touch?.HasBody != true)
-                return false;
-
-            var callsBridge = touch.Body.Instructions.Any(i =>
-                i.OpCode == OpCodes.Call &&
-                i.Operand is MethodReference reference &&
-                reference.DeclaringType.Name == nameof(EngineTouchBridge) &&
-                reference.DeclaringType.Scope is AssemblyNameReference assembly &&
-                assembly.Name == hostAssemblyName);
-
-            if (!callsBridge)
-            {
-                log?.Invoke("[EnginePatcher] verification: touch bridge call is missing");
-                return false;
-            }
-
-            log?.Invoke("[EnginePatcher] verification ok (touch)");
-            return true;
+            default:
+                return true;
         }
-        catch (Exception e)
-        {
-            log?.Invoke($"[EnginePatcher] verification failed: {e.Message}");
+    }
+
+    private static bool CallsBridge(MethodDefinition? method, string typeName, string methodName, string hostAssemblyName, Action<string>? log)
+    {
+        if (method?.HasBody != true)
             return false;
-        }
+
+        var found = method.Body.Instructions.Any(i =>
+            i.OpCode == OpCodes.Call &&
+            i.Operand is MethodReference reference &&
+            reference.DeclaringType.Name == typeName &&
+            reference.Name == methodName &&
+            reference.DeclaringType.Scope is AssemblyNameReference assembly &&
+            assembly.Name == hostAssemblyName);
+
+        if (!found)
+            log?.Invoke($"[EnginePatcher] verification: {methodName} call is missing in {method.DeclaringType.Name}.{method.Name}");
+
+        return found;
     }
 }

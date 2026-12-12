@@ -160,6 +160,15 @@ not used - without help, touch input would be broken there (only the HUD buttons
 3. The result is verified by re-reading the patched assembly (the bridge call must be present) and
    the directory is cached with a marker file, so the patch runs once per engine version.
 
+Additionally, the pass adds:
+
+- **lighting gate**: the first instructions of `Clyde.DrawLightsAndFov` become
+  `if (EngineGfxBridge.LightsDisabled()) return;`, so the "Lighting: Off" launcher setting also works on
+  foreign engines (opt-in, it removes darkness and the FOV cone).
+- **frame hook**: `Clyde.Render()` starts with a call to `EngineFrameBridge.OnFrame()`, which gives the
+  host an FPS/frame-time counter (`[EngineFrames]` in logcat) even though a foreign engine has no
+  `perf.log_interval` cvar.
+
 The same pass also applies the **camera zoom** to downloaded engines, where none of our content-side
 cvars exist:
 
@@ -182,8 +191,32 @@ methods must call the zoom bridge. A full body-by-body diff of the patched engin
 original shows changes in exactly those methods and nothing else.
 
 Cecil cannot resolve assemblies that only exist inside the APK (OpenTK's OpenGL bindings, framework
-assemblies), so `EnginePatcher` pre-creates stub types for every referenced external type. Without
-that, writing the module fails on default parameter values of enum type.
+assemblies). Two things handle that:
+
+- `TolerantResolver.PrepareStubs` pre-creates stub types for referenced external types;
+- `TolerantResolver.DropUnresolvableConstants` drops default parameter/field values whose type cannot
+  be resolved. This is what actually makes it work on Android: there Cecil has no framework
+  assemblies on disk, `TypeSystem.Object` cannot be resolved and stub creation throws
+  (`NullReferenceException` in `AddStubType`, seen in logcat). Default values only matter to the
+  compiler at call sites, so removing them is safe.
+
+Device verification (Redmi 9, 2026-12-12): the LAN server advertised `engine_version=266.0.0`, the
+launcher downloaded the real 266.0.0 package, patched it, verified it and loaded the patched
+assemblies:
+
+```
+[EnginePatcher] rewrote UserInterfaceManager.TouchFinger
+[EnginePatcher] patched Clyde.DrawLightsAndFov (lighting gate)
+[EnginePatcher] patched Clyde.Render (frame hook)
+[EnginePatcher] verification ok (touch, lights, frames)
+[EnginePatcher] patched 3 Eye view matrix methods
+[EnginePatcher] patched engine ready at .../8B91...-p3 (touch, lights, frames, zoom)
+[DynamicEngine] Selected '266.0.0' ... Loaded 266.0.0.0 from ...-p3
+```
+
+The client then failed while loading prototypes, because the test server served a 223 byte
+`client.zip` with only `manifest.yml` - a content error, not an IL one. Startup, serialization and
+prototype loading all ran on the patched engine.
 
 What this does **not** patch: content-side work (roof tile merging, camera zoom, the extra lighting
 cvars). Those live in `Content.Client`/`Content.Shared`, and for a foreign version they come from the
